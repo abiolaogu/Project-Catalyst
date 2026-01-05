@@ -13,6 +13,12 @@ resources:
   - payment-service.yaml
   - user-service.yaml
   - api-gateway.yaml
+  # New platform services
+  - aiops-engine.yaml
+  - gitops-controller.yaml
+  - dify-orchestrator.yaml
+  - hasura-bridge.yaml
+  - mcp-gateway.yaml
 
 commonLabels:
   app.kubernetes.io/part-of: unified-brivas-platform
