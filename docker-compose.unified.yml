@@ -60,6 +60,30 @@ services:
     networks:
       - catalyst-network
 
+  # QuestDB - High-performance time-series database (replaces kdb+ Community)
+  # Features: 1.4M+ inserts/sec, SQL-compatible, no memory limits
+  questdb:
+    image: questdb/questdb:latest
+    container_name: catalyst-questdb
+    ports:
+      - "9000:9000" # HTTP/REST API
+      - "9009:9009" # InfluxDB Line Protocol (high-throughput ingestion)
+      - "8812:8812" # PostgreSQL wire protocol
+    environment:
+      QDB_CAIRO_COMMIT_LAG: 1000
+      QDB_LINE_TCP_NET_BIND_TO: 0.0.0.0:9009
+      QDB_HTTP_ENABLED: "true"
+      QDB_PG_ENABLED: "true"
+    volumes:
+      - questdb_data:/var/lib/questdb
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:9000/exec?query=SELECT%201" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - catalyst-network
+
   # ===========================================================================
   # AI BRAIN LAYER (Rust)
   # ===========================================================================
@@ -807,6 +831,8 @@ volumes:
   quickwit_data:
     driver: local
   freeswitch_data:
+    driver: local
+  questdb_data:
     driver: local
 
 # =============================================================================

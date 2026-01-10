@@ -1,0 +1,23 @@
+[package]
+name = "brivas-timeseries-sdk"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Brivas Platform Team"]
+description = "Time-series analytics SDK using QuestDB for Brivas platform"
+
+[dependencies]
+tokio = { version = "1.35", features = ["net", "io-util", "sync"] }
+reqwest = { version = "0.11", features = ["json"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio-test = "0.4"
+
+[features]
+default = []
+tls = ["reqwest/rustls-tls"]
