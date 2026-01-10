@@ -139,21 +139,157 @@ services:
     container_name: catalyst-voice-switch
     ports:
       - "3060:8080"
-      - "5060:5060/udp" # SIP
-      - "5060:5060/tcp" # SIP
     environment:
       <<: *common-env
       RUST_LOG: info
       HTTP_BIND: 0.0.0.0:8080
-      SIP_BIND: 0.0.0.0:5060
       DIFY_ENDPOINT: http://dify-orchestrator:8080
       VAS_SDP_CORE_URL: http://sdp-core:8080
+      KAMAILIO_C4_URL: http://kamailio-c4:5060
+      OPENSIPS_C5_URL: http://opensips-c5:5061
+      FREESWITCH_URL: http://freeswitch:8021
     depends_on:
       lumadb:
         condition: service_healthy
     healthcheck:
       <<: *default-healthcheck
       test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  # Voice-Switch-Core (Go backend from Voice-Switch-IM)
+  voice-switch-core:
+    build:
+      context: ./unified-brivas-platform/microservices/voice-switch-core
+      dockerfile: Dockerfile
+    container_name: catalyst-voice-switch-core
+    ports:
+      - "3065:8080"
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgres://brivas:${LUMADB_PASSWORD:-brivas_secret}@lumadb:5432/brivas
+      REDIS_URL: redis://dragonfly:6379
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 9000
+      KDB_HOST: kdb
+      KDB_PORT: 5001
+      API_PORT: 8080
+      GIN_MODE: release
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  # ===========================================================================
+  # SIP INFRASTRUCTURE (From Voice-Switch-IM)
+  # ===========================================================================
+
+  # Kamailio C4 - Class 4 Wholesale SIP Proxy (50K CPS)
+  kamailio-c4:
+    image: kamailio/kamailio:5.7
+    container_name: catalyst-kamailio-c4
+    ports:
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+    environment:
+      LISTEN: udp:0.0.0.0:5060 tcp:0.0.0.0:5060
+      DBURL: postgres://brivas:${LUMADB_PASSWORD:-brivas_secret}@lumadb:5432/brivas
+      DEFAULT_EXPIRES: 3600
+      SIP_DOMAIN: catalyst.local
+    volumes:
+      - ./unified-brivas-platform/infrastructure/kamailio:/etc/kamailio
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  # OpenSIPS C5 - Class 5 Retail PBX (Registrar + B2BUA)
+  opensips-c5:
+    image: opensips/opensips:3.4
+    container_name: catalyst-opensips-c5
+    ports:
+      - "5061:5061/udp"
+      - "5061:5061/tcp"
+    environment:
+      LISTEN: udp:0.0.0.0:5061 tcp:0.0.0.0:5061
+      DB_URL: postgres://brivas:${LUMADB_PASSWORD:-brivas_secret}@lumadb:5432/brivas
+    volumes:
+      - ./unified-brivas-platform/infrastructure/opensips:/etc/opensips
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  # FreeSWITCH - Media Server (IVR, Conferencing, AI-IVR)
+  freeswitch:
+    image: freeswitch/freeswitch:latest
+    container_name: catalyst-freeswitch
+    ports:
+      - "5062:5062/udp"
+      - "5062:5062/tcp"
+      - "8021:8021" # Event Socket
+      - "16384-16484:16384-16484/udp" # RTP
+    environment:
+      FREESWITCH_DOMAIN: catalyst.local
+    volumes:
+      - ./unified-brivas-platform/infrastructure/freeswitch:/etc/freeswitch
+      - freeswitch_data:/var/lib/freeswitch
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  # RTPEngine - Media Proxy (Transcoding, Recording)
+  rtpengine:
+    image: drachtio/rtpengine:latest
+    container_name: catalyst-rtpengine
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    environment:
+      PORT_MIN: 40000
+      PORT_MAX: 60000
+      LOG_LEVEL: 5
+
+  # Janus Gateway - WebRTC-to-SIP Bridge
+  janus-gateway:
+    image: canyan/janus-gateway:latest
+    container_name: catalyst-janus-gateway
+    ports:
+      - "8188:8188" # WebSocket
+      - "8088:8088" # HTTP API
+      - "20000-20100:20000-20100/udp" # RTP
+    environment:
+      JANUS_DEBUG_LEVEL: 4
+    volumes:
+      - ./unified-brivas-platform/infrastructure/janus:/etc/janus
+    depends_on:
+      - rtpengine
+    networks:
+      - catalyst-network
+
+  # MongooseIM - XMPP/Instant Messaging Server
+  mongooseim:
+    image: mongooseim/mongooseim:latest
+    container_name: catalyst-mongooseim
+    ports:
+      - "5222:5222" # XMPP Client
+      - "5280:5280" # BOSH/WebSocket
+    environment:
+      MONGOOSEIM_CONFIG_FORMAT: yaml
+      MONGOOSEIM_HOST: catalyst.local
+    volumes:
+      - ./unified-brivas-platform/infrastructure/mongooseim:/etc/mongooseim
+    depends_on:
+      lumadb:
+        condition: service_healthy
     networks:
       - catalyst-network
 
@@ -669,6 +805,8 @@ volumes:
   dragonfly_data:
     driver: local
   quickwit_data:
+    driver: local
+  freeswitch_data:
     driver: local
 
 # =============================================================================
