@@ -223,7 +223,7 @@ jobs:
     needs: docker
     if: github.ref == 'refs/heads/main'
     environment:
-      name: "staging"
+      name: staging
       url: https://staging.brivas.io
     
     steps:
@@ -244,7 +244,7 @@ jobs:
     needs: deploy-staging
     if: github.ref == 'refs/heads/main'
     environment:
-      name: "production"
+      name: production
       url: https://api.brivas.io
     
     steps:
