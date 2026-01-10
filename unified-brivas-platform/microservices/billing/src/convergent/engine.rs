@@ -9,7 +9,7 @@
 //! - Volume discounts and loyalty programs
 
 use crate::convergent::types::*;
-use chrono::{DateTime, Utc, Timelike, Datelike};
+use chrono::{Utc, Timelike, Datelike};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use std::collections::HashMap;
@@ -339,7 +339,7 @@ impl ConvergentRatingEngine {
         let mut discount_amount = dec!(0);
         let mut discounts = Vec::new();
         for discount in &rate_plan.discounts {
-            if let Some(applied) = self.apply_discount(&discount, gross_amount, event).await {
+            if let Some(applied) = self.apply_discount(discount, gross_amount, event).await {
                 discount_amount += applied.applied_amount;
                 discounts.push(applied);
             }
@@ -351,7 +351,7 @@ impl ConvergentRatingEngine {
         let mut tax_amount = dec!(0);
         let mut taxes = Vec::new();
         for tax_rule in &rate_plan.taxes {
-            let tax = self.apply_tax(&tax_rule, after_discount, event).await;
+            let tax = self.apply_tax(tax_rule, after_discount, event).await;
             tax_amount += tax.amount;
             taxes.push(tax);
         }

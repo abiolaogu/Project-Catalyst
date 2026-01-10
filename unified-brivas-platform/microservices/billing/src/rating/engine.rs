@@ -50,7 +50,7 @@ impl RatingEngine {
         
         self.rates
             .entry("SMS:234".to_string())
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(sms_rate);
 
         Ok(())
@@ -122,7 +122,7 @@ impl RatingEngine {
         let key = format!("{:?}:{}", rate.service_type, &rate.destination_pattern[..3.min(rate.destination_pattern.len())]);
         self.rates
             .entry(key)
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(rate);
         Ok(())
     }

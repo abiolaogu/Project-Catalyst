@@ -95,7 +95,8 @@ impl MockSmppSession {
 
     async fn check_session_timeout(&self, timeout_secs: u64) -> bool {
         let last = self.last_activity.read().await;
-        last.elapsed().as_secs() > timeout_secs
+        // Use milliseconds for more precise comparisons
+        last.elapsed().as_millis() > (timeout_secs * 1000) as u128
     }
 }
 

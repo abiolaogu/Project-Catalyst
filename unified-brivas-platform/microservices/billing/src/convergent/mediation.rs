@@ -8,7 +8,6 @@
 
 use crate::convergent::types::*;
 use chrono::{DateTime, Utc};
-use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -43,6 +42,12 @@ pub enum MediationError {
     ValidationError(String),
     DuplicateRecord,
     EnrichmentError(String),
+}
+
+impl Default for MediationEngine {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MediationEngine {

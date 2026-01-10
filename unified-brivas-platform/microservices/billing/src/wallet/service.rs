@@ -135,8 +135,7 @@ impl WalletService {
 
         let effective_balance = wallet.balance + wallet.credit_limit;
         if amount > effective_balance {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
+            return Err(std::io::Error::other(
                 "Insufficient funds",
             ).into());
         }
@@ -202,7 +201,7 @@ impl WalletService {
 
         self.transactions
             .entry(wallet_id)
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(tx);
 
         Ok(())

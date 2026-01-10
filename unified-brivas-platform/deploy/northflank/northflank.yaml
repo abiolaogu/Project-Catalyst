@@ -1,0 +1,223 @@
+# Northflank Template for Brivas Platform
+# https://northflank.com/docs/templates
+# For Harvester Kubernetes cluster deployment
+
+project:
+  name: brivas-platform
+  description: "Ultimate VAS, Voice & Messaging Platform"
+  region: eu-west-1
+
+services:
+  # Core Billing Service (Rust)
+  - name: billing
+    type: combined
+    deployment:
+      docker:
+        buildContext: ./
+        dockerfile: microservices/billing/Dockerfile
+      instances: 3
+      resources:
+        cpu: 1000
+        memory: 1024
+      autoscaling:
+        enabled: true
+        minInstances: 3
+        maxInstances: 10
+        targetCPU: 70
+    ports:
+      - name: http
+        internalPort: 8080
+        protocol: HTTP
+      - name: grpc
+        internalPort: 9090
+        protocol: TCP
+    healthChecks:
+      liveness:
+        path: /health
+        port: 8080
+        initialDelaySeconds: 10
+      readiness:
+        path: /ready
+        port: 8080
+        initialDelaySeconds: 5
+    runtimeEnvironment:
+      - LUMADB_URL=${LUMADB_URL}
+      - NATS_URL=${NATS_URL}
+      - DEFAULT_CURRENCY=NGN
+
+  # SMSC Service (Rust)
+  - name: smsc
+    type: combined
+    deployment:
+      docker:
+        buildContext: ./
+        dockerfile: microservices/smsc/Dockerfile
+      instances: 3
+      resources:
+        cpu: 1000
+        memory: 1024
+      autoscaling:
+        enabled: true
+        minInstances: 3
+        maxInstances: 15
+        targetCPU: 70
+    ports:
+      - name: http
+        internalPort: 8080
+        protocol: HTTP
+      - name: smpp
+        internalPort: 2775
+        protocol: TCP
+        public: true
+    healthChecks:
+      liveness:
+        path: /health
+        port: 8080
+    runtimeEnvironment:
+      - LUMADB_URL=${LUMADB_URL}
+      - NATS_URL=${NATS_URL}
+
+  # USSD Gateway (Rust)
+  - name: ussd-gateway
+    type: combined
+    deployment:
+      docker:
+        buildContext: ./
+        dockerfile: microservices/ussd/Dockerfile
+      instances: 2
+      resources:
+        cpu: 500
+        memory: 512
+    ports:
+      - name: http
+        internalPort: 8080
+        protocol: HTTP
+    healthChecks:
+      liveness:
+        path: /health
+        port: 8080
+    runtimeEnvironment:
+      - LUMADB_URL=${LUMADB_URL}
+
+  # Voice Switch (Rust)
+  - name: voice-switch
+    type: combined
+    deployment:
+      docker:
+        buildContext: ./
+        dockerfile: microservices/voice-video-calling/Dockerfile
+      instances: 3
+      resources:
+        cpu: 2000
+        memory: 2048
+    ports:
+      - name: http
+        internalPort: 8080
+        protocol: HTTP
+      - name: sip
+        internalPort: 5060
+        protocol: UDP
+        public: true
+    healthChecks:
+      liveness:
+        path: /health
+        port: 8080
+    runtimeEnvironment:
+      - LUMADB_URL=${LUMADB_URL}
+      - NATS_URL=${NATS_URL}
+
+  # API Gateway (Go)
+  - name: api-gateway
+    type: combined
+    deployment:
+      docker:
+        buildContext: ./
+        dockerfile: apps/api-gateway/Dockerfile
+      instances: 3
+      resources:
+        cpu: 1000
+        memory: 512
+      autoscaling:
+        enabled: true
+        minInstances: 3
+        maxInstances: 10
+        targetCPU: 70
+    ports:
+      - name: http
+        internalPort: 8080
+        protocol: HTTP
+        public: true
+    healthChecks:
+      liveness:
+        path: /health
+        port: 8080
+      readiness:
+        path: /ready
+        port: 8080
+    domains:
+      - api.brivas.io
+    runtimeEnvironment:
+      - LUMADB_URL=${LUMADB_URL}
+
+  # User Service (Rust)
+  - name: user-service
+    type: combined
+    deployment:
+      docker:
+        buildContext: ./
+        dockerfile: microservices/user-service/Dockerfile
+      instances: 2
+      resources:
+        cpu: 500
+        memory: 512
+    ports:
+      - name: http
+        internalPort: 8080
+        protocol: HTTP
+    healthChecks:
+      liveness:
+        path: /health
+        port: 8080
+
+addons:
+  # LumaDB (PostgreSQL-compatible)
+  - name: lumadb
+    type: postgresql
+    version: "16"
+    resources:
+      cpu: 2000
+      memory: 4096
+      storage: 100Gi
+    highAvailability: true
+
+  # NATS JetStream
+  - name: nats
+    type: nats
+    version: "2.10"
+    resources:
+      cpu: 1000
+      memory: 2048
+
+  # QuestDB for analytics
+  - name: questdb
+    type: container
+    image: questdb/questdb:8.2.1
+    resources:
+      cpu: 2000
+      memory: 4096
+      storage: 50Gi
+    ports:
+      - internalPort: 9000
+        protocol: HTTP
+      - internalPort: 9009
+        protocol: TCP
+
+secrets:
+  - name: LUMADB_PASSWORD
+    type: secret
+  - name: JWT_SECRET
+    type: secret
+  - name: API_KEY
+    type: secret
+  - name: ENCRYPTION_KEY
+    type: secret
