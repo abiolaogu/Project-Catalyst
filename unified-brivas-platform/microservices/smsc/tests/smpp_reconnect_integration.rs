@@ -178,8 +178,11 @@ mod tests {
         let session = MockSmppSession::new("test-session-6");
         session.bind().await.unwrap();
         
-        // Check timeout with 0 seconds (should immediately timeout)
-        assert!(session.check_session_timeout(0).await);
+        // Wait a bit to ensure elapsed time > 0 seconds
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        
+        // Check timeout with 1 second (should timeout after waiting 1.1s)
+        assert!(session.check_session_timeout(1).await);
         
         // Check timeout with long duration (should not timeout)
         assert!(!session.check_session_timeout(3600).await);

@@ -24,9 +24,10 @@ mod drift;
 
 pub use config::GitOpsConfig;
 use git::GitRepository;
-use manifest::ApplicationManifest;
 use reconciler::Reconciler;
 use drift::DriftDetector;
+#[allow(unused_imports)]
+use manifest::ApplicationManifest;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -269,7 +270,7 @@ impl BrivasService for GitOpsService {
             .route("/api/v1/applications/:name/sync", axum::routing::post({
                 let reconciler = reconciler.clone();
                 move |axum::extract::Path(name): axum::extract::Path<String>| {
-                    let reconciler = reconciler.clone();
+                    let _reconciler = reconciler.clone();
                     async move {
                         axum::Json(serde_json::json!({
                             "application": name,
@@ -282,7 +283,7 @@ impl BrivasService for GitOpsService {
             .route("/api/v1/drift/check", axum::routing::post({
                 let drift_detector = drift_detector.clone();
                 move || {
-                    let drift_detector = drift_detector.clone();
+                    let _drift_detector = drift_detector.clone();
                     async move {
                         axum::Json(serde_json::json!({
                             "action": "drift_check",

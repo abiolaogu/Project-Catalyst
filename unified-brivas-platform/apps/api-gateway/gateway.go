@@ -291,13 +291,17 @@ func (e *UnifiedAPIEngine) healthCheck(w http.ResponseWriter, r *http.Request) {
 		"version":   "1.0.0",
 	}
 
-	// Check database connection
-	if err := e.db.Health(ctx); err != nil {
-		health["status"] = "unhealthy"
-		health["database"] = "disconnected"
-		w.WriteHeader(http.StatusServiceUnavailable)
+	// Check database connection (with nil safety for tests)
+	if e.db != nil {
+		if err := e.db.Health(ctx); err != nil {
+			health["status"] = "unhealthy"
+			health["database"] = "disconnected"
+			w.WriteHeader(http.StatusServiceUnavailable)
+		} else {
+			health["database"] = "connected"
+		}
 	} else {
-		health["database"] = "connected"
+		health["database"] = "not_configured"
 	}
 
 	w.Header().Set("Content-Type", "application/json")

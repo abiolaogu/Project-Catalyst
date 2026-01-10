@@ -147,9 +147,6 @@ func TestRESTHandlerListValidation(t *testing.T) {
 		},
 	}
 
-	req := httptest.NewRequest("GET", "/accounts", nil)
-	rr := httptest.NewRecorder()
-
 	// This would normally require a DB connection
 	// Testing handler setup logic
 	routes := handler.Routes()

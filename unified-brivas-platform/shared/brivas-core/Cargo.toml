@@ -13,7 +13,7 @@ uuid.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 simd-json = "0.13"
-rkyv = { version = "0.7", features = ["validation"] }
+rkyv = { version = "0.7.46", features = ["validation"] }
 reqwest = { workspace = true, optional = true }
 
 [features]

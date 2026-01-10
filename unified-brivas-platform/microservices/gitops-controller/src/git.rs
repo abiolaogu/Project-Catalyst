@@ -2,7 +2,6 @@
 //!
 //! Handles cloning, pulling, and reading from Git repositories
 
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tracing::{debug, info};
