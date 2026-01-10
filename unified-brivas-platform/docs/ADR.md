@@ -251,3 +251,33 @@ Integrate Dify AI platform for:
 - API key management required
 - Data privacy considerations for RAG
 
+
+---
+
+# ADR-009: Quickwit vs NATS Role Definition
+
+## Status
+Accepted
+
+## Context
+A request was made to determine if **Quickwit** (Search Engine) could fully replace **NATS** (Message Broker) to simplify the architecture.
+
+## Decision
+**Retain NATS and use Quickwit for Search only.**
+
+- **Quickwit**: Specialized for high-volume log/trace *storage* and *search* (indexing on S3). It is not a message broker.
+- **NATS**: Specialized for high-throughput, low-latency *message passing* (Pub/Sub, Request-Reply). It enables decoupling of microservices.
+
+**Architecture**:
+- Services -> Publish Events -> **NATS**
+- **NATS** -> Stream -> **Search Service** -> Ingest -> **Quickwit**
+
+## Consequences
+
+**Positive:**
+- Architecture remains correctly decoupled.
+- Quickwit provides powerful search on logs/events.
+- NATS ensures reliable event delivery and buffering.
+
+**Negative:**
+- Two infrastructure components to manage (but necessary for distinct functions).

@@ -24,6 +24,7 @@ mod voice_chat;
 mod call_control;
 mod billing;
 mod handlers;
+mod translation;
 
 #[cfg(feature = "stir-shaken")]
 mod stir_shaken;
@@ -34,6 +35,7 @@ pub use ivr::IvrEngine;
 pub use bulk_voice::BulkVoiceService;
 pub use predictive_dialer::PredictiveDialer;
 pub use voice_chat::VoiceChatService;
+pub use translation::VoiceTranslator;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -88,14 +90,14 @@ impl VoiceIvrConfig {
 
 /// Voice/IVR Service
 pub struct VoiceIvrService {
-    config: VoiceIvrConfig,
-    flash_call: FlashCallService,
-    missed_call: MissedCallService,
-    ivr: IvrEngine,
-    bulk_voice: BulkVoiceService,
-    predictive_dialer: PredictiveDialer,
-    voice_chat: VoiceChatService,
-    start_time: std::time::Instant,
+    pub config: VoiceIvrConfig,
+    pub flash_call: FlashCallService,
+    pub missed_call: MissedCallService,
+    pub ivr: IvrEngine,
+    pub bulk_voice: BulkVoiceService,
+    pub predictive_dialer: PredictiveDialer,
+    pub voice_chat: VoiceChatService,
+    pub start_time: std::time::Instant,
 }
 
 impl VoiceIvrService {
@@ -179,31 +181,29 @@ impl BrivasService for VoiceIvrService {
             "Starting Voice/IVR service"
         );
 
-        // Create shared state - note: we need to make services cloneable
-        // For now, we use the handlers without full state until refactored
-        
         // Build Axum router with actual handlers
         let app = axum::Router::new()
             // Health endpoints
             .route("/health", axum::routing::get(handlers::health_check))
             .route("/ready", axum::routing::get(handlers::ready_check))
             // Flash Call endpoints
-            .route("/v1/flash-call/initiate", axum::routing::post(handlers::health_check))
-            .route("/v1/flash-call/verify", axum::routing::post(handlers::health_check))
+            .route("/v1/flash-call/initiate", axum::routing::post(handlers::initiate_flash_call))
+            .route("/v1/flash-call/verify", axum::routing::post(handlers::verify_flash_call))
             // IVR endpoints
-            .route("/v1/ivr/flows", axum::routing::get(handlers::health_check))
-            .route("/v1/ivr/flows", axum::routing::post(handlers::health_check))
-            // Bulk Voice endpoints
-            .route("/v1/campaigns", axum::routing::post(handlers::health_check))
-            .route("/v1/campaigns/:id/start", axum::routing::post(handlers::health_check))
-            // Predictive Dialer endpoints
-            .route("/v1/dialer/sessions", axum::routing::post(handlers::health_check))
-            // Voice Chat endpoints
-            .route("/v1/voice-chat/send", axum::routing::post(handlers::health_check));
+            .route("/v1/ivr/flows", axum::routing::get(handlers::list_ivr_flows))
+            .route("/v1/ivr/start", axum::routing::post(handlers::trigger_ivr_flow))
+            // Placeholders for others (still keeping stubs for less critical ones to avoid compilation errors if handlers missing)
+            .route("/v1/campaigns", axum::routing::post(handlers::health_check));
+
+        let state = handlers::AppState {
+            flash_call: self.flash_call.clone(),
+            ivr: self.ivr.clone(),
+        };
+
+        let app = app.with_state(state);
 
         let listener = tokio::net::TcpListener::bind(&http_bind).await?;
         axum::serve(listener, app).await?;
-
         Ok(())
     }
 }

@@ -29,6 +29,7 @@ pub fn create_router(_service: &InstantMessagingService) -> Router {
         .route("/im/v1/messages/:id", put(rest::edit_message))
         .route("/im/v1/messages/:id", delete(rest::delete_message))
         .route("/im/v1/messages/:id/reactions", post(rest::add_reaction))
+        .route("/im/v1/messages/analyze", post(rest::analyze_message))
         
         // Presence endpoints
         .route("/im/v1/presence", get(rest::get_presence))

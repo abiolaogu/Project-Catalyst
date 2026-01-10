@@ -1,0 +1,18 @@
+*.env*
+node_modules
+package-lock.json
+test_data.xls
+tmp/csv/*
+tmp/docs/*
+redundant*
+# templates
+*.pdf
+schedule
+file
+*test
+test*
+config
+sub
+yarn*
+duplicateStorage
+.DS_STORE

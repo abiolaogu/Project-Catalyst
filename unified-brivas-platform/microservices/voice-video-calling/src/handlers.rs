@@ -1,58 +1,94 @@
 //! API Handlers for Voice/IVR endpoints
 //!
-//! Simplified handlers with uniform response types
+//! Implementation of Flash Call, IVR, and Campaign APIs.
 
 use axum::{
+    extract::{State},
     http::StatusCode,
     response::IntoResponse,
     Json,
 };
-use serde::Serialize;
+use serde::{Deserialize};
 
-/// Standard API response wrapper
-#[derive(Debug, Serialize)]
-pub struct ApiResponse<T: Serialize> {
-    pub success: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<T>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
+use crate::flash_call::{FlashCallRequest, FlashCallService};
+use crate::ivr::IvrEngine;
 
-impl<T: Serialize> ApiResponse<T> {
-    pub fn success(data: T) -> Self {
-        Self {
-            success: true,
-            data: Some(data),
-            error: None,
-        }
-    }
-}
-
-impl ApiResponse<()> {
-    pub fn error(msg: impl Into<String>) -> Self {
-        Self {
-            success: false,
-            data: None,
-            error: Some(msg.into()),
-        }
-    }
+#[derive(Clone)]
+pub struct AppState {
+    pub flash_call: FlashCallService,
+    pub ivr: IvrEngine,
 }
 
 // =============================================================================
 // Health Handlers
 // =============================================================================
 
-/// Health check
 pub async fn health_check() -> impl IntoResponse {
-    (StatusCode::OK, Json(serde_json::json!({
-        "status": "healthy"
-    })))
+    (StatusCode::OK, Json(serde_json::json!({ "status": "healthy" })))
 }
 
-/// Readiness check
 pub async fn ready_check() -> impl IntoResponse {
-    (StatusCode::OK, Json(serde_json::json!({
-        "status": "ready"
-    })))
+    (StatusCode::OK, Json(serde_json::json!({ "status": "ready" })))
+}
+
+// =============================================================================
+// Flash Call Handlers
+// =============================================================================
+
+pub async fn initiate_flash_call(
+    State(state): State<AppState>,
+    Json(req): Json<FlashCallRequest>,
+) -> impl IntoResponse {
+    match state.flash_call.initiate(req).await {
+        Ok(res) => (StatusCode::OK, Json(serde_json::json!(res))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct VerifyOtpRequest {
+    pub request_id: String,
+    pub otp: String,
+}
+
+pub async fn verify_flash_call(
+    State(state): State<AppState>,
+    Json(req): Json<VerifyOtpRequest>,
+) -> impl IntoResponse {
+    match state.flash_call.verify_otp(&req.request_id, &req.otp).await {
+        Ok(res) => (StatusCode::OK, Json(serde_json::json!(res))),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e.to_string() }))),
+    }
+}
+
+// =============================================================================
+// IVR Handlers
+// =============================================================================
+
+/*
+   Note: IVR Flow creation usually happens via a more complex builder or UI.
+   Here we provide basic listing and triggering.
+*/
+
+pub async fn list_ivr_flows(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let flows = state.ivr.list_flows();
+    (StatusCode::OK, Json(serde_json::json!({ "flows": flows })))
+}
+
+#[derive(Deserialize)]
+pub struct TriggerIvrRequest {
+    pub call_id: String,
+    pub flow_id: String,
+}
+
+pub async fn trigger_ivr_flow(
+    State(state): State<AppState>,
+    Json(req): Json<TriggerIvrRequest>,
+) -> impl IntoResponse {
+    match state.ivr.start_session(&req.call_id, &req.flow_id).await {
+        Ok(session_id) => (StatusCode::OK, Json(serde_json::json!({ "session_id": session_id }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))),
+    }
 }

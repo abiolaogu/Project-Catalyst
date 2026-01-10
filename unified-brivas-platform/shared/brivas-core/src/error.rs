@@ -41,6 +41,8 @@ pub enum BrivasError {
 
     #[error("Timeout: {0}")]
     Timeout(String),
+    #[error("Unknown error: {0}")]
+    Unknown(String),
 }
 
 impl BrivasError {
@@ -71,6 +73,7 @@ impl BrivasError {
             Self::Internal(_) => "INTERNAL_ERROR",
             Self::Protocol(_) => "PROTOCOL_ERROR",
             Self::Timeout(_) => "TIMEOUT",
+            Self::Unknown(_) => "UNKNOWN_ERROR",
         }
     }
 }
@@ -78,5 +81,27 @@ impl BrivasError {
 impl From<std::io::Error> for BrivasError {
     fn from(err: std::io::Error) -> Self {
         BrivasError::Network(err.to_string())
+    }
+}
+
+#[cfg(feature = "reqwest")]
+impl From<reqwest::Error> for BrivasError {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            BrivasError::Timeout(error.to_string())
+        } else if error.is_connect() {
+            BrivasError::Unavailable(error.to_string())
+        } else if let Some(status) = error.status() {
+            match status.as_u16() {
+                401 => BrivasError::Auth(error.to_string()),
+                403 => BrivasError::Forbidden(error.to_string()),
+                404 => BrivasError::NotFound(error.to_string()),
+                400 => BrivasError::Validation(error.to_string()),
+                429 => BrivasError::RateLimited(error.to_string()),
+                _ => BrivasError::Internal(error.to_string()),
+            }
+        } else {
+            BrivasError::Unknown(error.to_string())
+        }
     }
 }

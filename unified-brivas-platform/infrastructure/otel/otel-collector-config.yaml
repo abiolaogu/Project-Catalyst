@@ -1,0 +1,43 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+      http:
+
+processors:
+  batch:
+
+exporters:
+  # Export metrics to LumaDB via Prometheus Remote Write
+  prometheusremotewrite:
+    endpoint: "http://lumadb:9090/api/v1/write"
+    resource_to_telemetry_conversion:
+      enabled: true
+
+  # Export logs/traces to LumaDB via ClickHouse
+  clickhouse:
+    endpoint: tcp://lumadb:9000
+    database: default
+    username: brivas
+    password: ${env:LUMADB_PASSWORD}
+    ttl_days: 7
+    logs_table_name: otel_logs
+    traces_table_name: otel_traces
+
+  logging:
+    loglevel: info
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [prometheusremotewrite, logging]
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [clickhouse, logging]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [clickhouse, logging]

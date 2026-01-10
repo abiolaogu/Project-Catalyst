@@ -46,6 +46,7 @@ members = [
     "microservices/aiops-engine",
     "microservices/gitops-controller",
     "microservices/dify-orchestrator",
+    "microservices/search-service",
 ]
 
 [workspace.package]
@@ -61,17 +62,17 @@ tokio = { version = "1.35", features = ["full"] }
 
 # Web frameworks
 axum = "0.8"
-tonic = "0.11"
-tonic-build = "0.11"
-prost = "0.12"
-prost-types = "0.12"
+tonic = "0.12"
+tonic-build = "0.12"
+prost = "0.13"
+prost-types = "0.13"
 
 # GraphQL
 async-graphql = { version = "7.0", features = ["chrono", "uuid"] }
 async-graphql-axum = "7.0"
 
 # WebSocket
-tokio-tungstenite = "0.21"
+tokio-tungstenite = "0.24"
 futures-util = "0.3"
 
 # Serialization
@@ -79,7 +80,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 # Error handling
-thiserror = "1.0"
+thiserror = "2.0"
 anyhow = "1.0"
 
 # Async traits
@@ -88,16 +89,16 @@ async-trait = "0.1"
 # Observability
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-opentelemetry = "0.21"
+opentelemetry = "0.27"
 
 # Utilities
-uuid = { version = "1.6", features = ["v4", "serde"] }
+uuid = { version = "1.10", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-dashmap = "5.5"
+dashmap = "6.1"
 parking_lot = "0.12"
-bytes = "1.5"
-base64 = "0.21"
-validator = { version = "0.18", features = ["derive"] }
+bytes = "1.9"
+base64 = "0.22"
+validator = { version = "0.19", features = ["derive"] }
 
 # Cryptography (for E2EE)
 x25519-dalek = "2.0"
@@ -105,14 +106,14 @@ aes-gcm = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
 rand = "0.8"
-jsonwebtoken = "9.2"
+jsonwebtoken = "9.3"
 
 # HTTP client
-reqwest = { version = "0.11", features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
 
 # Database (PostgreSQL wire protocol for LumaDB)
 tokio-postgres = "0.7"
-deadpool-postgres = "0.12"
+deadpool-postgres = "0.14"
 
 # Shared crates
 brivas-core = { path = "shared/brivas-core" }

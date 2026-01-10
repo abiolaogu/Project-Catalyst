@@ -1,0 +1,682 @@
+# =============================================================================
+# Unified Catalyst Platform - Complete Docker Orchestration
+# =============================================================================
+# Combines:
+#   - Brivas Rust Microservices (Voice, Messaging, Billing, AI)
+#   - VAS Go Services (SDP, UMH, Firewall, Messaging Hub)
+#   - Legacy Node.js APIs (backward compatibility)
+#   - LumaDB Unified Data Layer
+#   - Observability Stack (Grafana, Superset, OTel)
+# =============================================================================
+
+version: '3.8'
+
+x-common-env: &common-env
+  LUMADB_HOST: lumadb
+  LUMADB_PORT: 5432
+  LUMADB_USER: brivas
+  LUMADB_PASSWORD: ${LUMADB_PASSWORD:-brivas_secret}
+  LUMADB_DATABASE: brivas
+  REDIS_HOST: lumadb
+  REDIS_PORT: 6379
+  KAFKA_BROKERS: lumadb:9092
+
+x-healthcheck: &default-healthcheck
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  start_period: 10s
+
+services:
+  # ===========================================================================
+  # DATA LAYER
+  # ===========================================================================
+  lumadb:
+    image: lumadb/lumadb:latest
+    container_name: catalyst-lumadb
+    ports:
+      - "5432:5432" # PostgreSQL
+      - "6379:6379" # Redis
+      - "27017:27017" # MongoDB
+      - "9092:9092" # Kafka
+      - "8123:8123" # ClickHouse
+    environment:
+      LUMADB_USER: brivas
+      LUMADB_PASSWORD: ${LUMADB_PASSWORD:-brivas_secret}
+      LUMADB_DATABASE: brivas
+      LUMADB_ENABLE_POSTGRES: "true"
+      LUMADB_ENABLE_REDIS: "true"
+      LUMADB_ENABLE_KAFKA: "true"
+      LUMADB_ENABLE_CLICKHOUSE: "true"
+      LUMADB_DATA_DIR: /data
+    volumes:
+      - lumadb_data:/data
+      - ./unified-brivas-platform/migrations/lumadb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "brivas" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - catalyst-network
+
+  # ===========================================================================
+  # AI BRAIN LAYER (Rust)
+  # ===========================================================================
+  dify-orchestrator:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.dify-orchestrator
+    container_name: catalyst-dify-orchestrator
+    ports:
+      - "3050:8080"
+    environment:
+      <<: *common-env
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+      DIFY_BASE_URL: ${DIFY_BASE_URL:-https://api.dify.ai/v1}
+      DIFY_API_KEY: ${DIFY_API_KEY:-}
+      VOICE_SWITCH_URL: http://voice-switch:8080
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  mcp-gateway:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.mcp-gateway
+    container_name: catalyst-mcp-gateway
+    ports:
+      - "3051:8080"
+    environment:
+      <<: *common-env
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+      AIOPS_ENDPOINT: http://aiops-engine:8080
+      DIFY_ENDPOINT: http://dify-orchestrator:8080
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  aiops-engine:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.aiops-engine
+    container_name: catalyst-aiops-engine
+    ports:
+      - "3052:8080"
+    environment:
+      <<: *common-env
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+      DETECTION_INTERVAL_SECS: 30
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  # ===========================================================================
+  # VOICE & MESSAGING FUSION (Rust)
+  # ===========================================================================
+  voice-switch:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.voice-service
+    container_name: catalyst-voice-switch
+    ports:
+      - "3060:8080"
+      - "5060:5060/udp" # SIP
+      - "5060:5060/tcp" # SIP
+    environment:
+      <<: *common-env
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+      SIP_BIND: 0.0.0.0:5060
+      DIFY_ENDPOINT: http://dify-orchestrator:8080
+      VAS_SDP_CORE_URL: http://sdp-core:8080
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  unified-messaging:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.unified-messaging
+    container_name: catalyst-unified-messaging
+    ports:
+      - "3061:8080"
+    environment:
+      <<: *common-env
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      VAS_UMH_CORE_URL: http://umh-core:8080
+      DIFY_ENDPOINT: http://dify-orchestrator:8080
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  smsc:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.smsc
+    container_name: catalyst-smsc
+    ports:
+      - "3062:8080"
+      - "2775:2775" # SMPP
+    environment:
+      <<: *common-env
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+      SMPP_BIND: 0.0.0.0:2775
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  ussd-gateway:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.ussd-gateway
+    container_name: catalyst-ussd-gateway
+    ports:
+      - "3063:8080"
+    environment:
+      <<: *common-env
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+      SESSION_TTL_SECS: 180
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  # ===========================================================================
+  # ENTERPRISE SERVICES (Rust)
+  # ===========================================================================
+  billing:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.billing-service
+    container_name: catalyst-billing
+    ports:
+      - "3070:8080"
+    environment:
+      <<: *common-env
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  api-gateway:
+    build:
+      context: ./unified-brivas-platform
+      dockerfile: infrastructure/docker/Dockerfile.api-gateway
+    container_name: catalyst-api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      <<: *common-env
+      API_PORT: 8080
+      API_HOST: 0.0.0.0
+      ENABLE_GRAPHQL: "true"
+      ENABLE_REST: "true"
+      ENABLE_WEBSOCKET: "true"
+      ENABLE_MCP: "true"
+      # VAS Integration
+      VAS_SDP_CORE_URL: http://sdp-core:8080
+      VAS_UMH_CORE_URL: http://umh-core:8080
+      VAS_FIREWALL_URL: http://firewall-service:8080
+      # Legacy Proxy
+      LEGACY_BRIVAS_API_URL: http://brivas-api-legacy:3000
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  # ===========================================================================
+  # VAS GO SERVICES (from repos/VAS)
+  # ===========================================================================
+  sdp-core:
+    build:
+      context: ./repos/VAS/project-catalyst/services/sdp-core
+      dockerfile: Dockerfile
+    container_name: catalyst-sdp-core
+    ports:
+      - "8181:8080"
+    environment:
+      <<: *common-env
+      SERVICE_NAME: sdp-core
+      HTTP_PORT: 8080
+      GRPC_PORT: 9090
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  umh-core:
+    build:
+      context: ./repos/VAS/project-catalyst/services/umh-core
+      dockerfile: Dockerfile
+    container_name: catalyst-umh-core
+    ports:
+      - "8182:8080"
+    environment:
+      <<: *common-env
+      SERVICE_NAME: umh-core
+      HTTP_PORT: 8080
+      GRPC_PORT: 9090
+      # Connect to Rust unified-messaging for enhanced features
+      RUST_MESSAGING_URL: http://unified-messaging:8080
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  firewall-service:
+    build:
+      context: ./repos/VAS/project-catalyst/services/firewall-service
+      dockerfile: Dockerfile
+    container_name: catalyst-firewall
+    ports:
+      - "8183:8080"
+    environment:
+      <<: *common-env
+      SERVICE_NAME: firewall-service
+      HTTP_PORT: 8080
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  messaging-hub:
+    build:
+      context: ./repos/VAS/project-catalyst/services/messaging-hub
+      dockerfile: Dockerfile
+    container_name: catalyst-messaging-hub
+    ports:
+      - "8184:8080"
+    environment:
+      <<: *common-env
+      SERVICE_NAME: messaging-hub
+      HTTP_PORT: 8080
+      # Integrate with Rust SMSC
+      RUST_SMSC_URL: http://smsc:8080
+    depends_on:
+      lumadb:
+        condition: service_healthy
+      smsc:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+    networks:
+      - catalyst-network
+
+  # ===========================================================================
+  # LEGACY NODE.JS SERVICES (Backward Compatibility)
+  # ===========================================================================
+  brivas-api-legacy:
+    build:
+      context: ./repos/brivas-api
+      dockerfile: Dockerfile
+    container_name: catalyst-brivas-api-legacy
+    ports:
+      - "3100:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      ROUTE_PREFIX: /api
+      # Connect to LumaDB via Postgres protocol
+      DB_HOST: lumadb
+      DB_PORT: 5432
+      DB_USER: brivas
+      DB_PASSWORD: ${LUMADB_PASSWORD:-brivas_secret}
+      DB_NAME: brivas
+      # Redis via LumaDB
+      REDIS_HOST: lumadb
+      REDIS_PORT: 6379
+      MONGO_STORE: mongodb://lumadb:27017/brivas-sessions
+      SESSION_SECRET: ${SESSION_SECRET:-catalyst_session_secret}
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  brivas-admin-legacy:
+    build:
+      context: ./repos/Brivas-admin_backend
+      dockerfile: Dockerfile
+    container_name: catalyst-brivas-admin-legacy
+    ports:
+      - "3101:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DB_HOST: lumadb
+      DB_PORT: 5432
+      DB_USER: brivas
+      DB_PASSWORD: ${LUMADB_PASSWORD:-brivas_secret}
+      DB_NAME: brivas
+      SESSION_SECRET: ${SESSION_SECRET:-catalyst_session_secret}
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  # ===========================================================================
+  # OBSERVABILITY STACK
+  # ===========================================================================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: catalyst-grafana
+    ports:
+      - "3002:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_INSTALL_PLUGINS: grafana-clock-panel,grafana-piechart-panel
+    volumes:
+      - ./unified-brivas-platform/infrastructure/grafana/datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  superset:
+    image: apache/superset:latest
+    container_name: catalyst-superset
+    ports:
+      - "8088:8088"
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-catalyst_superset_secret}
+      SQLALCHEMY_DATABASE_URI: postgresql://brivas:${LUMADB_PASSWORD:-brivas_secret}@lumadb:5432/brivas
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: catalyst-otel-collector
+    command: [ "--config=/etc/otel-collector-config.yaml" ]
+    ports:
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+    volumes:
+      - ./unified-brivas-platform/infrastructure/otel/otel-collector-config.yaml:/etc/otel-collector-config.yaml
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  # ===========================================================================
+  # VOICE-SWITCH-IM INFRASTRUCTURE (Integrated from Voice-Switch-IM)
+  # ===========================================================================
+
+  # Hasura GraphQL Engine - Auto-generates GraphQL APIs from database schema
+  hasura:
+    image: hasura/graphql-engine:v2.38.0
+    container_name: catalyst-hasura
+    ports:
+      - "8181:8080"
+    environment:
+      HASURA_GRAPHQL_DATABASE_URL: postgres://brivas:${LUMADB_PASSWORD:-brivas_secret}@lumadb:5432/brivas
+      HASURA_GRAPHQL_ENABLE_CONSOLE: "true"
+      HASURA_GRAPHQL_DEV_MODE: "true"
+      HASURA_GRAPHQL_ADMIN_SECRET: ${HASURA_ADMIN_SECRET:-hasura_admin_secret}
+      HASURA_GRAPHQL_UNAUTHORIZED_ROLE: anonymous
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-healthcheck
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz" ]
+    networks:
+      - catalyst-network
+
+  # ClickHouse - High-performance analytics database
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.1
+    container_name: catalyst-clickhouse
+    ports:
+      - "8124:8123"
+      - "9001:9000"
+    environment:
+      CLICKHOUSE_DB: voice_switch
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse_password}
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: [ "CMD", "clickhouse-client", "--query", "SELECT 1" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - catalyst-network
+
+  # Redpanda - Kafka-compatible streaming (lower latency)
+  redpanda:
+    image: vectorized/redpanda:latest
+    container_name: catalyst-redpanda
+    command:
+      - redpanda start --smp=1 --memory=512M --overprovisioned
+      - --kafka-addr=PLAINTEXT://0.0.0.0:29092
+      - --advertise-kafka-addr=PLAINTEXT://redpanda:29092
+    ports:
+      - "9093:29092"
+      - "8082:8082"
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    networks:
+      - catalyst-network
+
+  # NATS JetStream - High-performance messaging
+  nats:
+    image: nats:2.10-alpine
+    container_name: catalyst-nats
+    command: [ "--js", "--sd=/data" ]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - nats_data:/data
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8222/healthz" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - catalyst-network
+
+  # Temporal - Workflow orchestration for call state management
+  temporal:
+    image: temporalio/auto-setup:latest
+    container_name: catalyst-temporal
+    ports:
+      - "7233:7233"
+    environment:
+      DB: postgresql
+      DB_PORT: 5432
+      POSTGRES_USER: brivas
+      POSTGRES_PWD: ${LUMADB_PASSWORD:-brivas_secret}
+      POSTGRES_SEEDS: lumadb
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - catalyst-network
+
+  temporal-ui:
+    image: temporalio/ui:latest
+    container_name: catalyst-temporal-ui
+    ports:
+      - "8180:8080"
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    depends_on:
+      - temporal
+    networks:
+      - catalyst-network
+
+  # Homer - SIP capture and analysis
+  homer:
+    image: sipcapture/homer-app:latest
+    container_name: catalyst-homer
+    ports:
+      - "9080:9080"
+    environment:
+      DB_HOST: clickhouse
+      DB_PORT: 9000
+      DB_USER: default
+      DB_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse_password}
+    volumes:
+      - homer_data:/homer-data
+    depends_on:
+      - clickhouse
+    networks:
+      - catalyst-network
+
+  # DragonflyDB - High-performance Redis alternative (25x faster)
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    container_name: catalyst-dragonfly
+    command: [ "--logtostderr", "--cache_mode=true", "--maxmemory=512mb" ]
+    ports:
+      - "6380:6379"
+    volumes:
+      - dragonfly_data:/data
+    healthcheck:
+      test: [ "CMD", "redis-cli", "-p", "6379", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - catalyst-network
+
+  # CoTURN - TURN/STUN server for NAT traversal
+  coturn:
+    image: coturn/coturn:latest
+    container_name: catalyst-coturn
+    ports:
+      - "3478:3478"
+      - "3478:3478/udp"
+      - "5349:5349"
+    environment:
+      TURN_REALM: catalyst.local
+      TURN_USER: catalyst
+      TURN_PASSWORD: ${TURN_PASSWORD:-catalyst_turn_secret}
+    networks:
+      - catalyst-network
+
+  # Quickwit - Log search engine
+  quickwit:
+    image: quickwit/quickwit:latest
+    container_name: catalyst-quickwit
+    command: [ "run" ]
+    ports:
+      - "7280:7280"
+    environment:
+      QW_DATA_DIR: /quickwit/qwdata
+    volumes:
+      - quickwit_data:/quickwit/qwdata
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:7280/health/readyz" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - catalyst-network
+
+# =============================================================================
+# VOLUMES
+# =============================================================================
+volumes:
+  lumadb_data:
+    driver: local
+  grafana_data:
+    driver: local
+  clickhouse_data:
+    driver: local
+  redpanda_data:
+    driver: local
+  nats_data:
+    driver: local
+  homer_data:
+    driver: local
+  dragonfly_data:
+    driver: local
+  quickwit_data:
+    driver: local
+
+# =============================================================================
+# NETWORKS
+# =============================================================================
+networks:
+  catalyst-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

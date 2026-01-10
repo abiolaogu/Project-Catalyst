@@ -1,0 +1,783 @@
+---
+# Tekton Pipelines and Tasks Configuration
+# File: tekton-pipelines.yaml
+
+---
+# 1. GIT CLONE TASK
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: git-clone
+  namespace: tekton-pipelines
+spec:
+  description: Clone repository from Git
+  params:
+  - name: git-repo
+    type: string
+    description: Git repository URL
+  - name: git-branch
+    type: string
+    description: Git branch to clone
+    default: main
+  - name: git-commit
+    type: string
+    description: Git commit SHA
+    default: ""
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  steps:
+  - name: clone
+    image: alpine/git:latest
+    workingDir: $(workspaces.workspace.path)
+    script: |
+      #!/bin/sh
+      set -ex
+      git clone -b $(params.git-branch) $(params.git-repo) .
+      if [ -n "$(params.git-commit)" ]; then
+        git checkout $(params.git-commit)
+      fi
+      git log -1 --oneline
+
+---
+# 2. BUILD CONTAINER TASK
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-container
+  namespace: tekton-pipelines
+spec:
+  description: Build Docker container image
+  params:
+  - name: image-name
+    type: string
+  - name: image-tag
+    type: string
+  - name: image-registry
+    type: string
+  - name: dockerfile-path
+    type: string
+    default: Dockerfile
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  steps:
+  - name: build
+    image: docker:latest
+    workingDir: $(workspaces.workspace.path)
+    volumeMounts:
+    - name: docker-sock
+      mountPath: /var/run/docker.sock
+    env:
+    - name: IMAGE_REGISTRY
+      value: $(params.image-registry)
+    - name: IMAGE_NAME
+      value: $(params.image-name)
+    - name: IMAGE_TAG
+      value: $(params.image-tag)
+    script: |
+      #!/bin/sh
+      set -ex
+      
+      echo "Building Docker image..."
+      docker build \
+        --tag ${IMAGE_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} \
+        --tag ${IMAGE_REGISTRY}/${IMAGE_NAME}:latest \
+        -f $(params.dockerfile-path) \
+        .
+      
+      echo "Image built successfully"
+      docker images | grep ${IMAGE_NAME}
+  volumes:
+  - name: docker-sock
+    hostPath:
+      path: /var/run/docker.sock
+
+---
+# 3. CONTAINER VULNERABILITY SCAN (TRIVY)
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: scan-vulnerabilities-trivy
+  namespace: tekton-pipelines
+spec:
+  description: Scan container image for vulnerabilities using Trivy
+  params:
+  - name: image-name
+    type: string
+  - name: image-registry
+    type: string
+  - name: image-tag
+    type: string
+  - name: severity-threshold
+    type: string
+    default: "HIGH"
+    description: "UNKNOWN, LOW, MEDIUM, HIGH, CRITICAL"
+  results:
+  - name: scan-results
+    description: Scan results summary
+  - name: critical-issues
+    description: Number of critical issues
+  steps:
+  - name: scan
+    image: aquasec/trivy:latest
+    env:
+    - name: IMAGE_REGISTRY
+      value: $(params.image-registry)
+    - name: IMAGE_NAME
+      value: $(params.image-name)
+    - name: IMAGE_TAG
+      value: $(params.image-tag)
+    script: |
+      #!/bin/sh
+      set -e
+      
+      IMAGE="${IMAGE_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+      
+      echo "Scanning image: $IMAGE with Trivy..."
+      
+      # Run scan and generate JSON report
+      trivy image --format json --output /tmp/trivy-report.json "$IMAGE" || true
+      
+      # Extract critical count
+      CRITICAL=$(grep -o '"Severity":"CRITICAL"' /tmp/trivy-report.json | wc -l)
+      HIGH=$(grep -o '"Severity":"HIGH"' /tmp/trivy-report.json | wc -l)
+      
+      echo "Critical Issues: $CRITICAL"
+      echo "High Issues: $HIGH"
+      
+      # Generate human-readable report
+      trivy image --severity $(params.severity-threshold) \
+        --format table "$IMAGE" | tee /tmp/trivy-report.txt
+      
+      # Save results
+      echo "CRITICAL: $CRITICAL, HIGH: $HIGH" > $(results.scan-results.path)
+      echo "$CRITICAL" > $(results.critical-issues.path)
+      
+      # Fail if critical issues found
+      if [ "$CRITICAL" -gt 0 ]; then
+        echo "Critical vulnerabilities detected!"
+        exit 1
+      fi
+
+---
+# 4. DEPENDENCY SCANNING (OWASP Dependency-Check)
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: scan-dependencies
+  namespace: tekton-pipelines
+spec:
+  description: Scan dependencies for known vulnerabilities
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  results:
+  - name: dependency-scan-results
+    description: Dependency scan results
+  steps:
+  - name: scan
+    image: owasp/dependency-check:latest
+    workingDir: $(workspaces.workspace.path)
+    script: |
+      #!/bin/bash
+      set -e
+      
+      echo "Running OWASP Dependency-Check..."
+      
+      /usr/share/dependency-check/bin/dependency-check.sh \
+        --project "ProjectCatalyst" \
+        --scan . \
+        --format JSON \
+        --out /tmp/dependency-check \
+        --suppression dependency-check-suppression.xml || true
+      
+      # Generate HTML report
+      /usr/share/dependency-check/bin/dependency-check.sh \
+        --project "ProjectCatalyst" \
+        --scan . \
+        --format HTML \
+        --out /tmp/dependency-check-html || true
+      
+      # Check for HIGH/CRITICAL
+      CRITICAL=$(jq '[.reportSchema.vulnerabilities[] | select(.severity=="CRITICAL")] | length' \
+        /tmp/dependency-check/dependency-check-report.json)
+      
+      echo "Critical Dependencies: $CRITICAL"
+      echo "Dependency scan completed" > $(results.dependency-scan-results.path)
+      
+      if [ "$CRITICAL" -gt 0 ]; then
+        exit 1
+      fi
+
+---
+# 5. GRYPE VULNERABILITY SCANNING
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: scan-vulnerabilities-grype
+  namespace: tekton-pipelines
+spec:
+  description: Scan container image using Grype SCA tool
+  params:
+  - name: image-name
+    type: string
+  - name: image-registry
+    type: string
+  - name: image-tag
+    type: string
+  results:
+  - name: grype-results
+    description: Grype scan results
+  steps:
+  - name: scan
+    image: anchore/grype:latest
+    env:
+    - name: IMAGE_REGISTRY
+      value: $(params.image-registry)
+    - name: IMAGE_NAME
+      value: $(params.image-name)
+    - name: IMAGE_TAG
+      value: $(params.image-tag)
+    script: |
+      #!/bin/sh
+      set -e
+      
+      IMAGE="${IMAGE_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+      
+      echo "Running Grype scan on: $IMAGE"
+      
+      grype "$IMAGE" --output json > /tmp/grype-report.json || true
+      grype "$IMAGE" --output table | tee /tmp/grype-report.txt
+      
+      echo "Grype scan completed" > $(results.grype-results.path)
+
+---
+# 6. UNIT TESTS TASK
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: unit-tests
+  namespace: tekton-pipelines
+spec:
+  description: Run unit tests with coverage
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  results:
+  - name: test-results
+    description: Test results summary
+  - name: test-coverage
+    description: Code coverage percentage
+  steps:
+  - name: test
+    image: golang:1.21-alpine
+    workingDir: $(workspaces.workspace.path)
+    script: |
+      #!/bin/sh
+      set -e
+      
+      echo "Running unit tests..."
+      
+      apk add --no-cache git
+      
+      # Run tests with coverage
+      go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
+      
+      # Generate coverage report
+      COVERAGE=$(go tool cover -func=coverage.out | grep total | awk '{print $3}' | sed 's/%//')
+      
+      echo "Code Coverage: ${COVERAGE}%"
+      echo "Coverage: ${COVERAGE}%" > $(results.test-coverage.path)
+      echo "Unit tests passed with ${COVERAGE}% coverage" > $(results.test-results.path)
+      
+      # Enforce minimum coverage
+      if (( $(echo "$COVERAGE < 70" | bc -l) )); then
+        echo "Coverage below minimum threshold (70%)"
+        exit 1
+      fi
+
+---
+# 7. INTEGRATION TESTS TASK
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: integration-tests
+  namespace: tekton-pipelines
+spec:
+  description: Run integration tests
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  results:
+  - name: integration-test-results
+    description: Integration test results
+  steps:
+  - name: setup
+    image: docker/compose:latest
+    workingDir: $(workspaces.workspace.path)
+    volumeMounts:
+    - name: docker-sock
+      mountPath: /var/run/docker.sock
+    script: |
+      #!/bin/sh
+      set -e
+      
+      echo "Starting integration test environment..."
+      docker-compose -f docker-compose.test.yml up -d
+      sleep 10
+      
+  - name: test
+    image: golang:1.21-alpine
+    workingDir: $(workspaces.workspace.path)
+    env:
+    - name: INTEGRATION_TEST
+      value: "true"
+    script: |
+      #!/bin/sh
+      set -e
+      
+      echo "Running integration tests..."
+      go test -v -tags=integration ./tests/integration/...
+      
+      echo "Integration tests completed" > $(results.integration-test-results.path)
+      
+  - name: cleanup
+    image: docker/compose:latest
+    workingDir: $(workspaces.workspace.path)
+    volumeMounts:
+    - name: docker-sock
+      mountPath: /var/run/docker.sock
+    script: |
+      #!/bin/sh
+      docker-compose -f docker-compose.test.yml down -v || true
+  volumes:
+  - name: docker-sock
+    hostPath:
+      path: /var/run/docker.sock
+
+---
+# 8. LOAD TESTING TASK (K6)
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: load-tests-k6
+  namespace: tekton-pipelines
+spec:
+  description: Run load tests using K6
+  params:
+  - name: service-url
+    type: string
+    description: Service URL to load test
+  - name: virtual-users
+    type: string
+    default: "100"
+  - name: duration
+    type: string
+    default: "5m"
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  results:
+  - name: load-test-results
+    description: Load test results
+  steps:
+  - name: load-test
+    image: loadimpact/k6:latest
+    workingDir: $(workspaces.workspace.path)
+    env:
+    - name: SERVICE_URL
+      value: $(params.service-url)
+    - name: VIRTUAL_USERS
+      value: $(params.virtual-users)
+    - name: DURATION
+      value: $(params.duration)
+    script: |
+      #!/bin/sh
+      set -e
+      
+      echo "Running K6 load tests..."
+      echo "Target: $SERVICE_URL"
+      echo "VUs: $VIRTUAL_USERS"
+      echo "Duration: $DURATION"
+      
+      k6 run \
+        --vus $VIRTUAL_USERS \
+        --duration $DURATION \
+        --out json=/tmp/k6-results.json \
+        tests/load/load-test.js
+      
+      echo "Load tests completed" > $(results.load-test-results.path)
+
+---
+# 9. SAST ANALYSIS (SonarQube)
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: sast-sonarqube
+  namespace: tekton-pipelines
+spec:
+  description: Static Application Security Testing with SonarQube
+  params:
+  - name: sonar-host
+    type: string
+    description: SonarQube host URL
+  - name: sonar-project-key
+    type: string
+    default: "project-catalyst"
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  results:
+  - name: sast-results
+    description: SAST analysis results
+  steps:
+  - name: analyze
+    image: sonarsource/sonar-scanner-cli:latest
+    workingDir: $(workspaces.workspace.path)
+    env:
+    - name: SONAR_HOST_URL
+      value: $(params.sonar-host)
+    - name: SONAR_LOGIN
+      valueFrom:
+        secretKeyRef:
+          name: sonar-credentials
+          key: token
+    script: |
+      #!/bin/bash
+      set -e
+      
+      echo "Running SonarQube SAST analysis..."
+      
+      sonar-scanner \
+        -Dsonar.projectKey=$(params.sonar-project-key) \
+        -Dsonar.sources=. \
+        -Dsonar.exclusions="**/test/**,**/vendor/**" \
+        -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info \
+        -Dsonar.go.coverage.reportPaths=coverage.out
+      
+      echo "SAST analysis completed" > $(results.sast-results.path)
+
+---
+# 10. DAST TESTING (OWASP ZAP)
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: dast-owasp-zap
+  namespace: tekton-pipelines
+spec:
+  description: Dynamic Application Security Testing with OWASP ZAP
+  params:
+  - name: target-url
+    type: string
+    description: Target URL for DAST
+  - name: scan-type
+    type: string
+    default: "baseline"
+    description: "baseline, full, or api"
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  results:
+  - name: dast-results
+    description: DAST scan results
+  steps:
+  - name: dast-scan
+    image: owasp/zap2docker-stable:latest
+    env:
+    - name: TARGET_URL
+      value: $(params.target-url)
+    - name: SCAN_TYPE
+      value: $(params.scan-type)
+    script: |
+      #!/bin/bash
+      set -e
+      
+      echo "Running OWASP ZAP DAST scan..."
+      echo "Target: $TARGET_URL"
+      echo "Scan Type: $SCAN_TYPE"
+      
+      # Run baseline scan
+      if [ "$SCAN_TYPE" = "baseline" ]; then
+        zap-baseline.py -t "$TARGET_URL" -r /tmp/zap-report.html || true
+      elif [ "$SCAN_TYPE" = "full" ]; then
+        zap-full-scan.py -t "$TARGET_URL" -r /tmp/zap-report.html || true
+      fi
+      
+      echo "DAST scan completed" > $(results.dast-results.path)
+
+---
+# 11. PUSH TO REGISTRY TASK
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: push-registry
+  namespace: tekton-pipelines
+spec:
+  description: Push Docker image to registry with signature
+  params:
+  - name: image-name
+    type: string
+  - name: image-registry
+    type: string
+  - name: image-tag
+    type: string
+  workspaces:
+  - name: workspace
+    description: Shared workspace
+  steps:
+  - name: push
+    image: docker:latest
+    volumeMounts:
+    - name: docker-sock
+      mountPath: /var/run/docker.sock
+    env:
+    - name: IMAGE_REGISTRY
+      value: $(params.image-registry)
+    - name: IMAGE_NAME
+      value: $(params.image-name)
+    - name: IMAGE_TAG
+      value: $(params.image-tag)
+    - name: REGISTRY_USERNAME
+      valueFrom:
+        secretKeyRef:
+          name: registry-credentials
+          key: username
+    - name: REGISTRY_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: registry-credentials
+          key: password
+    script: |
+      #!/bin/sh
+      set -e
+      
+      echo "Logging in to registry..."
+      echo "$REGISTRY_PASSWORD" | docker login -u "$REGISTRY_USERNAME" --password-stdin "$IMAGE_REGISTRY"
+      
+      echo "Pushing image to registry..."
+      docker push ${IMAGE_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}
+      docker push ${IMAGE_REGISTRY}/${IMAGE_NAME}:latest
+      
+      echo "Image pushed successfully"
+  volumes:
+  - name: docker-sock
+    hostPath:
+      path: /var/run/docker.sock
+
+---
+# 12. MAIN PIPELINE
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: project-catalyst-pipeline
+  namespace: tekton-pipelines
+spec:
+  description: Project Catalyst complete CI/CD pipeline
+  params:
+  - name: git-repo
+    type: string
+  - name: git-branch
+    type: string
+    default: main
+  - name: git-commit
+    type: string
+  - name: image-registry
+    type: string
+  - name: image-name
+    type: string
+  - name: image-tag
+    type: string
+  - name: skip-security-scan
+    type: string
+    default: "false"
+  - name: run-load-tests
+    type: string
+    default: "true"
+  - name: environment
+    type: string
+    default: development
+  - name: sonar-host
+    type: string
+  workspaces:
+  - name: shared-workspace
+    description: Shared workspace for all tasks
+  
+  tasks:
+  # Clone repository
+  - name: git-clone-task
+    taskRef:
+      name: git-clone
+    params:
+    - name: git-repo
+      value: $(params.git-repo)
+    - name: git-branch
+      value: $(params.git-branch)
+    - name: git-commit
+      value: $(params.git-commit)
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  # Build container
+  - name: build-task
+    runAfter:
+    - git-clone-task
+    taskRef:
+      name: build-container
+    params:
+    - name: image-name
+      value: $(params.image-name)
+    - name: image-tag
+      value: $(params.image-tag)
+    - name: image-registry
+      value: $(params.image-registry)
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  # Security scanning (parallel)
+  - name: trivy-scan
+    runAfter:
+    - build-task
+    when:
+    - input: $(params.skip-security-scan)
+      operator: in
+      values: ["false"]
+    taskRef:
+      name: scan-vulnerabilities-trivy
+    params:
+    - name: image-name
+      value: $(params.image-name)
+    - name: image-registry
+      value: $(params.image-registry)
+    - name: image-tag
+      value: $(params.image-tag)
+    - name: severity-threshold
+      value: "HIGH"
+
+  - name: grype-scan
+    runAfter:
+    - build-task
+    when:
+    - input: $(params.skip-security-scan)
+      operator: in
+      values: ["false"]
+    taskRef:
+      name: scan-vulnerabilities-grype
+    params:
+    - name: image-name
+      value: $(params.image-name)
+    - name: image-registry
+      value: $(params.image-registry)
+    - name: image-tag
+      value: $(params.image-tag)
+
+  - name: dependency-scan-task
+    runAfter:
+    - git-clone-task
+    when:
+    - input: $(params.skip-security-scan)
+      operator: in
+      values: ["false"]
+    taskRef:
+      name: scan-dependencies
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  - name: sast-task
+    runAfter:
+    - git-clone-task
+    taskRef:
+      name: sast-sonarqube
+    params:
+    - name: sonar-host
+      value: $(params.sonar-host)
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  # Testing (parallel)
+  - name: unit-test-task
+    runAfter:
+    - build-task
+    taskRef:
+      name: unit-tests
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  - name: integration-test-task
+    runAfter:
+    - build-task
+    taskRef:
+      name: integration-tests
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  - name: load-test-task
+    runAfter:
+    - integration-test-task
+    when:
+    - input: $(params.run-load-tests)
+      operator: in
+      values: ["true"]
+    taskRef:
+      name: load-tests-k6
+    params:
+    - name: service-url
+      value: "http://localhost:8080"
+    - name: virtual-users
+      value: "100"
+    - name: duration
+      value: "5m"
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  - name: dast-task
+    runAfter:
+    - integration-test-task
+    taskRef:
+      name: dast-owasp-zap
+    params:
+    - name: target-url
+      value: "http://localhost:8080"
+    - name: scan-type
+      value: "baseline"
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  # Push to registry
+  - name: push-task
+    runAfter:
+    - unit-test-task
+    - trivy-scan
+    - grype-scan
+    - dependency-scan-task
+    - sast-task
+    - dast-task
+    taskRef:
+      name: push-registry
+    params:
+    - name: image-name
+      value: $(params.image-name)
+    - name: image-registry
+      value: $(params.image-registry)
+    - name: image-tag
+      value: $(params.image-tag)
+    workspaces:
+    - name: workspace
+      workspace: shared-workspace
+
+  finally:
+  - name: notify-completion
+    taskSpec:
+      steps:
+      - image: alpine:latest
+        script: |
+          echo "Pipeline execution completed"
+          echo "Status: All tasks finished"

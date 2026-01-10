@@ -1,0 +1,626 @@
+# Project Catalyst v3.0 - Complete Microservices Deployment
+# 685,000 TPS Platform with Converged Billing & Kafka-Driven Architecture
+# Docker Compose Production Stack
+
+version: '3.9'
+
+services:
+
+  # ==================== KAFKA MESSAGE BUS (Event-Driven Core) ====================
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: catalyst-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_logs:/var/lib/zookeeper/log
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: echo ruok | nc localhost 2181 | grep imok
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka-broker-1:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: catalyst-kafka-1
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-broker-1:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 50
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+      KAFKA_MIN_INSYNC_REPLICAS: 2
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_COMPRESSION_TYPE: snappy
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka_broker1_data:/var/lib/kafka/data
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: kafka-broker-api-versions.sh --bootstrap-server localhost:9092 | grep -q ApiVersion
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka-broker-2:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: catalyst-kafka-2
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 2
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-broker-2:29093,PLAINTEXT_HOST://kafka-broker-2:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 50
+    ports:
+      - "9093:9093"
+    volumes:
+      - kafka_broker2_data:/var/lib/kafka/data
+    networks:
+      - catalyst-network
+
+  kafka-broker-3:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: catalyst-kafka-3
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 3
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-broker-3:29094,PLAINTEXT_HOST://kafka-broker-3:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 50
+    ports:
+      - "9094:9094"
+    volumes:
+      - kafka_broker3_data:/var/lib/kafka/data
+    networks:
+      - catalyst-network
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: catalyst-kafka-ui
+    depends_on:
+      - kafka-broker-1
+      - kafka-broker-2
+      - kafka-broker-3
+    ports:
+      - "8081:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: catalyst
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    networks:
+      - catalyst-network
+
+  # ==================== DATABASE LAYER ====================
+  postgres-primary:
+    image: postgres:15-alpine
+    container_name: catalyst-postgres-primary
+    environment:
+      POSTGRES_USER: catalyst_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-catalyst_secure_password}
+      POSTGRES_DB: catalyst_vas
+      POSTGRES_INITDB_ARGS: "--max_connections=10000 --shared_buffers=16GB --effective_cache_size=48GB"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db-v3.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U catalyst_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-replica:
+    image: postgres:15-alpine
+    container_name: catalyst-postgres-replica
+    depends_on:
+      - postgres-primary
+    environment:
+      PGUSER: catalyst_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-catalyst_secure_password}
+    volumes:
+      - postgres_replica_data:/var/lib/postgresql/data
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U catalyst_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    command:
+      - bash
+      - -c
+      - |
+        rm -rf /var/lib/postgresql/data/*
+        pg_basebackup -h postgres-primary -D /var/lib/postgresql/data -U catalyst_user -v -P -W
+        echo "standby_mode = 'on'" >> /var/lib/postgresql/data/recovery.conf
+        postgres
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    container_name: catalyst-timescaledb
+    environment:
+      POSTGRES_USER: catalyst_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-catalyst_secure_password}
+      POSTGRES_DB: catalyst_timeseries
+    ports:
+      - "5433:5432"
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+      - ./timescale-init-v3.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U catalyst_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  dragonflydb:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    container_name: catalyst-dragonflydb
+    command:
+      - "--requirepass=${REDIS_PASSWORD:-dragonfly_secure}"
+      - "--maxmemory=512gb"
+      - "--dbfilename=/dragonfly/dump.rdb"
+    ports:
+      - "6379:6379"
+    volumes:
+      - dragonflydb_data:/dragonfly/data
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==================== ELASTICSEARCH (Logging) ====================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.10.0
+    container_name: catalyst-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms4g -Xmx4g"
+    ports:
+      - "9200:9200"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: curl -s http://localhost:9200 >/dev/null || exit 1
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.10.0
+    container_name: catalyst-kibana
+    ports:
+      - "5601:5601"
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+    depends_on:
+      - elasticsearch
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: curl -s http://localhost:5601/api/status >/dev/null || exit 1
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== MONITORING STACK ====================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: catalyst-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus-v3.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=90d'
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9090"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: catalyst-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-grafana_secure}
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    depends_on:
+      - prometheus
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== n8n WORKFLOW ENGINE ====================
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: catalyst-n8n
+    ports:
+      - "5678:5678"
+    environment:
+      N8N_HOST: "n8n"
+      N8N_PORT: 5678
+      N8N_PROTOCOL: "http"
+      WEBHOOK_URL: "http://localhost:5678"
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres-primary
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: catalyst_user
+      DB_POSTGRESDB_PASSWORD: ${DB_PASSWORD:-catalyst_secure_password}
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE_HOURS: 720
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n-workflows:/home/node/.n8n/workflows
+    depends_on:
+      - postgres-primary
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5678/api/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== MICROSERVICES ====================
+  
+  # API Gateway
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.api-gateway
+    container_name: catalyst-api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dragonfly_secure}@dragonflydb:6379
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+    depends_on:
+      - postgres-primary
+      - dragonflydb
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  # SMS Microservice (100,000 TPS)
+  sms-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.sms-service
+    container_name: catalyst-sms-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: sms
+      TPS_CAPACITY: 100000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 20
+    restart: unless-stopped
+
+  # USSD Microservice (20,000 TPS)
+  ussd-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.ussd-service
+    container_name: catalyst-ussd-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: ussd
+      TPS_CAPACITY: 20000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 5
+    restart: unless-stopped
+
+  # SMS Firewall (150,000 TPS)
+  sms-firewall:
+    build:
+      context: .
+      dockerfile: Dockerfile.sms-firewall
+    container_name: catalyst-sms-firewall
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dragonfly_secure}@dragonflydb:6379
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: sms-firewall
+      TPS_CAPACITY: 150000
+    depends_on:
+      - postgres-primary
+      - dragonflydb
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 30
+    restart: unless-stopped
+
+  # WhatsApp Microservice (100,000 TPS)
+  whatsapp-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.whatsapp-service
+    container_name: catalyst-whatsapp-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: whatsapp
+      TPS_CAPACITY: 100000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 20
+    restart: unless-stopped
+
+  # Telegram Microservice (30,000 TPS)
+  telegram-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.telegram-service
+    container_name: catalyst-telegram-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: telegram
+      TPS_CAPACITY: 30000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 6
+    restart: unless-stopped
+
+  # Messenger Microservice (30,000 TPS)
+  messenger-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.messenger-service
+    container_name: catalyst-messenger-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: messenger
+      TPS_CAPACITY: 30000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 6
+    restart: unless-stopped
+
+  # Google RCS Microservice (30,000 TPS)
+  rcs-google-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.rcs-google-service
+    container_name: catalyst-rcs-google-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: rcs-google
+      TPS_CAPACITY: 30000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 6
+    restart: unless-stopped
+
+  # Custom RCS Microservice (50,000 TPS)
+  rcs-custom-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.rcs-custom-service
+    container_name: catalyst-rcs-custom-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: rcs-custom
+      TPS_CAPACITY: 50000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 10
+    restart: unless-stopped
+
+  # Viber Microservice (25,000 TPS)
+  viber-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.viber-service
+    container_name: catalyst-viber-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: viber
+      TPS_CAPACITY: 25000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 5
+    restart: unless-stopped
+
+  # Instagram Microservice (50,000 TPS)
+  instagram-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.instagram-service
+    container_name: catalyst-instagram-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: instagram
+      TPS_CAPACITY: 50000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 10
+    restart: unless-stopped
+
+  # XMPP Microservice (100,000 TPS)
+  xmpp-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.xmpp-service
+    container_name: catalyst-xmpp-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      SERVICE_NAME: xmpp
+      TPS_CAPACITY: 100000
+    depends_on:
+      - postgres-primary
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 20
+    restart: unless-stopped
+
+  # Billing Microservice
+  billing-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.billing-service
+    container_name: catalyst-billing-service
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      TIMESCALEDB_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@timescaledb:5432/catalyst_timeseries
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dragonfly_secure}@dragonflydb:6379
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+      KAFKA_CONSUMER_GROUP: billing-aggregator
+    depends_on:
+      - postgres-primary
+      - timescaledb
+      - dragonflydb
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 10
+    restart: unless-stopped
+
+  # Fraud Detection Microservice
+  fraud-detector:
+    build:
+      context: .
+      dockerfile: Dockerfile.fraud-detector
+    container_name: catalyst-fraud-detector
+    environment:
+      DATABASE_URL: postgresql://catalyst_user:${DB_PASSWORD:-catalyst_secure_password}@postgres-primary:5432/catalyst_vas
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dragonfly_secure}@dragonflydb:6379
+      KAFKA_BROKERS: kafka-broker-1:29092,kafka-broker-2:29093,kafka-broker-3:29094
+    depends_on:
+      - postgres-primary
+      - dragonflydb
+      - kafka-broker-1
+    networks:
+      - catalyst-network
+    deploy:
+      replicas: 5
+    restart: unless-stopped
+
+networks:
+  catalyst-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  postgres_replica_data:
+  timescaledb_data:
+  dragonflydb_data:
+  elasticsearch_data:
+  prometheus_data:
+  grafana_data:
+  n8n_data:
+  zookeeper_data:
+  zookeeper_logs:
+  kafka_broker1_data:
+  kafka_broker2_data:
+  kafka_broker3_data:

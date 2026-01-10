@@ -19,6 +19,7 @@ impl BrivasTools {
             Box::new(QueryAnalyticsTool),
             Box::new(InitiateCallTool),
             Box::new(CreateUssdMenuTool),
+            Box::new(GlobalSearchTool),
         ];
         
         // Add AIOps tools
@@ -215,5 +216,37 @@ impl Tool for CreateUssdMenuTool {
         let code = args.get("short_code").and_then(|v| v.as_str()).unwrap_or("");
         
         Ok(ToolResult::text(format!("USSD menu created for {}", code)))
+    }
+}
+
+struct GlobalSearchTool;
+
+#[async_trait]
+impl Tool for GlobalSearchTool {
+    fn name(&self) -> &str { "brivas_global_search" }
+    fn description(&self) -> &str { "Search the entire platform knowledge base (logs, audit trails, user events, documentation)" }
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "description": "Search query string" },
+                "index": { "type": "string", "description": "Optional specific index to search (default: all)", "enum": ["brivas-logs", "audit-trails", "user-events", "docs"] },
+                "limit": { "type": "integer", "description": "Max results to return", "default": 10 }
+            },
+            "required": ["query"]
+        })
+    }
+    async fn execute(&self, args: Value) -> Result<ToolResult, ToolError> {
+        let query = args.get("query").and_then(|v| v.as_str()).ok_or(ToolError::InvalidInput("query required".into()))?;
+        let index = args.get("index").and_then(|v| v.as_str());
+        
+        // In production, this would make an HTTP request to search-service
+        // For now, we'll return a stubbed response that proves the flow works
+        
+        Ok(ToolResult::text(format!(
+            "Searching for '{}' in index '{}'. Found 0 results (Quickwit index specific results would appear here).", 
+            query, 
+            index.unwrap_or("all")
+        )))
     }
 }

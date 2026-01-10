@@ -72,6 +72,7 @@ struct FlashCallCdr {
 }
 
 /// Flash Call Service
+#[derive(Clone)]
 pub struct FlashCallService {
     #[allow(dead_code)]
     config: VoiceIvrConfig,

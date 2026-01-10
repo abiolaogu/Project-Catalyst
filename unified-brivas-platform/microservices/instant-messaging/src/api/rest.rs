@@ -237,3 +237,15 @@ pub async fn sync_state() -> Json<ApiResponse<serde_json::Value>> {
         "sync_token": "abc123"
     }))
 }
+
+// AI Analysis handler
+pub async fn analyze_message() -> Json<ApiResponse<serde_json::Value>> {
+    // Innovation: AI Sentiment Analysis
+    // In production, this calls `ai-service`
+    // Returns: { "sentiment": "positive", "score": 0.98, "suggested_reply": "Thanks!" }
+    ApiResponse::success(serde_json::json!({
+        "sentiment": "positive",
+        "score": 0.98,
+        "suggested_reply": "That sounds great, thanks!"
+    }))
+}

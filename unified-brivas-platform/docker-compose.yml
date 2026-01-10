@@ -10,6 +10,7 @@ services:
       - "6379:6379" # Redis wire protocol
       - "27017:27017" # MongoDB wire protocol
       - "9092:9092" # Kafka wire protocol
+      - "8123:8123" # ClickHouse HTTP protocol
     environment:
       LUMADB_USER: brivas
       LUMADB_PASSWORD: ${LUMADB_PASSWORD:-brivas_secret}
@@ -17,6 +18,7 @@ services:
       LUMADB_ENABLE_POSTGRES: "true"
       LUMADB_ENABLE_REDIS: "true"
       LUMADB_ENABLE_KAFKA: "true"
+      LUMADB_ENABLE_CLICKHOUSE: "true"
       LUMADB_DATA_DIR: /data
     volumes:
       - lumadb_data:/data
@@ -280,6 +282,52 @@ services:
     networks:
       - brivas-network
 
+  # Search Engine - Quickwit
+  quickwit:
+    image: quickwit/quickwit:latest
+    container_name: brivas-quickwit
+    command: [ "run" ]
+    ports:
+      - "7280:7280"
+    environment:
+      QW_S3_ACCESS_KEY: minioadmin
+      QW_S3_SECRET_KEY: minioadmin
+      QW_S3_REGION: us-east-1
+      QW_S3_ENDPOINT: http://minio:9000
+    volumes:
+      - quickwit_data:/quickwit/qwdata
+    depends_on:
+      - lumadb
+    networks:
+      - brivas-network
+
+  # Search Service - Indexing & Query Gateway
+  search-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.search-service
+    container_name: brivas-search-service
+    ports:
+      - "8090:8080"
+    environment:
+      RUST_LOG: info
+      HTTP_BIND: 0.0.0.0:8080
+      LUMADB_URL: postgres://brivas:${LUMADB_PASSWORD:-brivas_secret}@lumadb:5432/brivas
+      QUICKWIT_URL: http://quickwit:7280
+      NATS_URL: nats://lumadb:4222
+    depends_on:
+      lumadb:
+        condition: service_healthy
+      quickwit:
+        condition: service_started
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8080/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - brivas-network
+
   # Customer Web Frontend
   customer-web:
     build:
@@ -328,10 +376,69 @@ services:
     networks:
       - brivas-network
 
+  # ---------------------------------------------------------------------------
+  # Observability & BI Suite (Phase 13)
+  # ---------------------------------------------------------------------------
+
+  # Superset - Business Intelligence
+  superset:
+    image: apache/superset:latest
+    container_name: brivas-superset
+    ports:
+      - "8091:8088"
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-brivas_superset_secret}
+      SQLALCHEMY_DATABASE_URI: postgresql://brivas:${LUMADB_PASSWORD:-brivas_secret}@lumadb:5432/brivas
+    volumes:
+      - ./infrastructure/superset/superset-init.sh:/app/docker-init.sh
+    entrypoint: [ "/app/docker-init.sh" ]
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - brivas-network
+
+  # Grafana - Ops Monitoring
+  grafana:
+    image: grafana/grafana:latest
+    container_name: brivas-grafana
+    ports:
+      - "3002:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      LUMADB_PASSWORD: ${LUMADB_PASSWORD:-brivas_secret}
+    volumes:
+      - ./infrastructure/grafana/datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - brivas-network
+
+  # OpenTelemetry Collector
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: brivas-otel-collector
+    command: [ "--config=/etc/otel-collector-config.yaml" ]
+    ports:
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+    volumes:
+      - ./infrastructure/otel/otel-collector-config.yaml:/etc/otel-collector-config.yaml
+    environment:
+      LUMADB_PASSWORD: ${LUMADB_PASSWORD:-brivas_secret}
+    depends_on:
+      lumadb:
+        condition: service_healthy
+    networks:
+      - brivas-network
+
 volumes:
   lumadb_data:
     driver: local
   gitops_repos:
+    driver: local
+  quickwit_data:
     driver: local
 
 networks:

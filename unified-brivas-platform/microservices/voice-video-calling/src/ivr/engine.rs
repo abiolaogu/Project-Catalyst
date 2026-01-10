@@ -19,6 +19,7 @@ pub enum IvrResult {
 }
 
 /// IVR Engine
+#[derive(Clone)]
 pub struct IvrEngine {
     #[allow(dead_code)]
     config: VoiceIvrConfig,

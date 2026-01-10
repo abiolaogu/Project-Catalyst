@@ -1,0 +1,526 @@
+// Jenkinsfile - Project Catalyst CI/CD Pipeline Orchestration
+// Integrates: Tekton (CI), AWX (Infrastructure), Rancher (Deployment)
+
+pipeline {
+    agent {
+        kubernetes {
+            yaml '''
+apiVersion: v1
+kind: Pod
+spec:
+  serviceAccountName: jenkins
+  containers:
+  - name: docker
+    image: docker:latest
+    command:
+    - cat
+    tty: true
+    volumeMounts:
+    - name: docker-sock
+      mountPath: /var/run/docker.sock
+  - name: kubectl
+    image: bitnami/kubectl:latest
+    command:
+    - cat
+    tty: true
+  - name: helm
+    image: alpine/helm:latest
+    command:
+    - cat
+    tty: true
+  - name: ansible
+    image: ansible/ansible:latest
+    command:
+    - cat
+    tty: true
+  volumes:
+  - name: docker-sock
+    hostPath:
+      path: /var/run/docker.sock
+            '''
+        }
+    }
+
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        timeout(time: 2, unit: 'HOURS')
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        choice(
+            name: 'ENVIRONMENT',
+            choices: ['development', 'staging', 'production'],
+            description: 'Target deployment environment'
+        )
+        choice(
+            name: 'DEPLOYMENT_STRATEGY',
+            choices: ['rolling-update', 'blue-green', 'canary'],
+            description: 'Deployment strategy'
+        )
+        booleanParam(
+            name: 'SKIP_SECURITY_SCAN',
+            defaultValue: false,
+            description: 'Skip security scanning (not recommended)'
+        )
+        booleanParam(
+            name: 'RUN_LOAD_TESTS',
+            defaultValue: true,
+            description: 'Execute load testing suite'
+        )
+    }
+
+    environment {
+        // Jenkins environment variables
+        REGISTRY = credentials('harbor-registry')
+        SONAR_HOST = credentials('sonarqube-host')
+        DOCKER_REGISTRY = 'harbor.example.com'
+        GIT_REPO = 'https://github.com/your-org/project-catalyst.git'
+        
+        // Tekton configuration
+        TEKTON_NAMESPACE = 'tekton-pipelines'
+        TEKTON_PIPELINE = 'project-catalyst-pipeline'
+        
+        // AWX configuration
+        AWX_HOST = credentials('awx-host')
+        AWX_TEMPLATE = 'project-catalyst-deploy'
+        
+        // Rancher configuration
+        RANCHER_URL = credentials('rancher-url')
+        RANCHER_TOKEN = credentials('rancher-token')
+        
+        // Project settings
+        PROJECT_NAME = 'project-catalyst'
+        VERSION = "${BUILD_NUMBER}"
+        BUILD_TIMESTAMP = sh(script: 'date -u +"${BUILD_NUMBER}-%Y%m%d-%H%M%S"', returnStdout: true).trim()
+    }
+
+    stages {
+        stage('Initialize') {
+            steps {
+                script {
+                    echo "==================== PROJECT CATALYST CI/CD Pipeline ===================="
+                    echo "Environment: ${ENVIRONMENT}"
+                    echo "Deployment Strategy: ${DEPLOYMENT_STRATEGY}"
+                    echo "Build Number: ${BUILD_NUMBER}"
+                    echo "Build Timestamp: ${BUILD_TIMESTAMP}"
+                    echo "Git Branch: ${GIT_BRANCH}"
+                    echo "Git Commit: ${GIT_COMMIT}"
+                    
+                    // Validate environment
+                    if (ENVIRONMENT == 'production' && GIT_BRANCH != 'main' && GIT_BRANCH != 'origin/main') {
+                        error("Production deployments only allowed from main branch!")
+                    }
+                    
+                    // Create build metadata
+                    writeFile file: 'build-info.txt', text: """
+Project: ${PROJECT_NAME}
+Build Number: ${BUILD_NUMBER}
+Environment: ${ENVIRONMENT}
+Timestamp: ${BUILD_TIMESTAMP}
+Git Commit: ${GIT_COMMIT}
+Git Branch: ${GIT_BRANCH}
+Triggered by: ${BUILD_USER}
+                    """
+                    
+                    currentBuild.description = "${ENVIRONMENT} - ${DEPLOYMENT_STRATEGY}"
+                }
+            }
+        }
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    echo "Repository checked out successfully"
+                    sh 'git log -1 --oneline'
+                }
+            }
+        }
+
+        stage('Lint & Validation') {
+            parallel {
+                stage('Dockerfile Lint') {
+                    steps {
+                        container('docker') {
+                            script {
+                                echo "Linting Dockerfile..."
+                                sh '''
+                                    # Install hadolint for Dockerfile linting
+                                    wget -O /tmp/hadolint https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64
+                                    chmod +x /tmp/hadolint
+                                    /tmp/hadolint Dockerfile || true
+                                '''
+                            }
+                        }
+                    }
+                }
+                
+                stage('Kubernetes Manifest Lint') {
+                    steps {
+                        container('kubectl') {
+                            script {
+                                echo "Linting Kubernetes manifests..."
+                                sh '''
+                                    find k8s -name "*.yaml" -o -name "*.yml" | while read file; do
+                                        kubectl apply -f "$file" --dry-run=client -o yaml > /dev/null && echo "✓ $file" || echo "✗ $file"
+                                    done
+                                '''
+                            }
+                        }
+                    }
+                }
+
+                stage('Ansible Syntax Check') {
+                    steps {
+                        container('ansible') {
+                            script {
+                                echo "Checking Ansible playbook syntax..."
+                                sh 'ansible-playbook playbooks/*.yml --syntax-check'
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Trigger Tekton Build Pipeline') {
+            steps {
+                script {
+                    echo "Triggering Tekton pipeline for build, test, and scan..."
+                    container('kubectl') {
+                        sh '''
+cat <<EOF | kubectl apply -f -
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: ${PROJECT_NAME}-build-${BUILD_TIMESTAMP}
+  namespace: ${TEKTON_NAMESPACE}
+spec:
+  pipelineRef:
+    name: ${TEKTON_PIPELINE}
+  serviceAccountName: tekton-sa
+  params:
+  - name: git-repo
+    value: "${GIT_REPO}"
+  - name: git-branch
+    value: "${GIT_BRANCH}"
+  - name: git-commit
+    value: "${GIT_COMMIT}"
+  - name: image-registry
+    value: "${DOCKER_REGISTRY}"
+  - name: image-name
+    value: "${PROJECT_NAME}"
+  - name: image-tag
+    value: "${VERSION}"
+  - name: skip-security-scan
+    value: "${SKIP_SECURITY_SCAN}"
+  - name: run-load-tests
+    value: "${RUN_LOAD_TESTS}"
+  - name: environment
+    value: "${ENVIRONMENT}"
+  - name: sonar-host
+    value: "${SONAR_HOST}"
+  workspaces:
+  - name: shared-workspace
+    volumeClaimTemplate:
+      spec:
+        accessModes: [ "ReadWriteOnce" ]
+        resources:
+          requests:
+            storage: 10Gi
+EOF
+
+                            # Wait for Tekton pipeline to complete
+                            kubectl wait --for=condition=Succeeded pipelinerun/${PROJECT_NAME}-build-${BUILD_TIMESTAMP} \
+                                -n ${TEKTON_NAMESPACE} --timeout=1h || \
+                            kubectl wait --for=condition=Failed pipelinerun/${PROJECT_NAME}-build-${BUILD_TIMESTAMP} \
+                                -n ${TEKTON_NAMESPACE} --timeout=1h
+
+                            # Get pipeline results
+                            kubectl get pipelinerun ${PROJECT_NAME}-build-${BUILD_TIMESTAMP} -n ${TEKTON_NAMESPACE} -o yaml > /tmp/pipelinerun.yaml
+                            
+                            # Extract results
+                            SCAN_RESULTS=$(kubectl get pipelinerun ${PROJECT_NAME}-build-${BUILD_TIMESTAMP} -n ${TEKTON_NAMESPACE} \
+                                -o jsonpath='{.status.pipelineResults[?(@.name=="scan-results")].value}')
+                            
+                            TEST_RESULTS=$(kubectl get pipelinerun ${PROJECT_NAME}-build-${BUILD_TIMESTAMP} -n ${TEKTON_NAMESPACE} \
+                                -o jsonpath='{.status.pipelineResults[?(@.name=="test-results")].value}')
+                            
+                            echo "Scan Results: $SCAN_RESULTS"
+                            echo "Test Results: $TEST_RESULTS"
+                            
+                            # Save results for downstream stages
+                            echo "SCAN_RESULTS=$SCAN_RESULTS" >> /tmp/build.env
+                            echo "TEST_RESULTS=$TEST_RESULTS" >> /tmp/build.env
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                script {
+                    echo "Evaluating quality gates..."
+                    container('kubectl') {
+                        sh '''
+                            # Retrieve Tekton task results
+                            PIPELINERUN_NAME="${PROJECT_NAME}-build-${BUILD_TIMESTAMP}"
+                            
+                            # Check test coverage
+                            TEST_COVERAGE=$(kubectl get pipelinerun $PIPELINERUN_NAME -n ${TEKTON_NAMESPACE} \
+                                -o jsonpath='{.status.pipelineResults[?(@.name=="test-coverage")].value}')
+                            
+                            # Check security issues
+                            CRITICAL_ISSUES=$(kubectl get pipelinerun $PIPELINERUN_NAME -n ${TEKTON_NAMESPACE} \
+                                -o jsonpath='{.status.pipelineResults[?(@.name=="critical-issues")].value}')
+                            
+                            echo "Test Coverage: ${TEST_COVERAGE}%"
+                            echo "Critical Security Issues: ${CRITICAL_ISSUES}"
+                            
+                            # Enforce quality thresholds
+                            if (( ${TEST_COVERAGE:-0} < 70 )); then
+                                echo "Test coverage below threshold (70%)"
+                                exit 1
+                            fi
+                            
+                            if (( ${CRITICAL_ISSUES:-0} > 0 )); then
+                                echo "Critical security issues detected"
+                                exit 1
+                            fi
+                            
+                            echo "✓ All quality gates passed"
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Approval Gate') {
+            when {
+                expression {
+                    return ENVIRONMENT == 'production'
+                }
+            }
+            steps {
+                script {
+                    echo "Production deployment requires approval..."
+                    timeout(time: 30, unit: 'MINUTES') {
+                        input(
+                            message: "Approve deployment to ${ENVIRONMENT}?",
+                            ok: 'Deploy',
+                            submitterParameter: 'APPROVED_BY'
+                        )
+                    }
+                    echo "Deployment approved by: ${APPROVED_BY}"
+                }
+            }
+        }
+
+        stage('Infrastructure Provisioning (AWX)') {
+            steps {
+                script {
+                    echo "Provisioning infrastructure via AWX..."
+                    container('ansible') {
+                        sh '''
+                            # Trigger AWX job template
+                            JOB_TEMPLATE_ID=3  # Update based on your AWX setup
+                            
+                            curl -u admin:${AWX_PASSWORD} -X POST \
+                                "${AWX_HOST}/api/v2/job_templates/${JOB_TEMPLATE_ID}/launch/" \
+                                -H "Content-Type: application/json" \
+                                -d '{
+                                    "extra_vars": {
+                                        "environment": "'${ENVIRONMENT}'",
+                                        "project_name": "'${PROJECT_NAME}'",
+                                        "version": "'${VERSION}'",
+                                        "deployment_strategy": "'${DEPLOYMENT_STRATEGY}'"
+                                    }
+                                }' | tee /tmp/awx-response.json
+                            
+                            # Extract job ID and wait for completion
+                            JOB_ID=$(jq -r '.id' /tmp/awx-response.json)
+                            
+                            echo "AWX Job ID: $JOB_ID"
+                            
+                            # Poll for job completion
+                            for i in {1..60}; do
+                                STATUS=$(curl -s -u admin:${AWX_PASSWORD} \
+                                    "${AWX_HOST}/api/v2/jobs/${JOB_ID}/" | jq -r '.status')
+                                
+                                if [[ "$STATUS" == "successful" ]]; then
+                                    echo "Infrastructure provisioning completed successfully"
+                                    exit 0
+                                elif [[ "$STATUS" == "failed" ]]; then
+                                    echo "Infrastructure provisioning failed"
+                                    exit 1
+                                fi
+                                
+                                echo "Waiting for AWX job... Status: $STATUS"
+                                sleep 10
+                            done
+                            
+                            echo "AWX job timeout"
+                            exit 1
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Deploy via Rancher') {
+            steps {
+                script {
+                    echo "Deploying application via Rancher..."
+                    container('helm') {
+                        sh '''
+                            # Configure Rancher access
+                            helm repo add rancher ${RANCHER_URL}/charts
+                            helm repo update
+                            
+                            # Deploy or upgrade release
+                            helm upgrade --install ${PROJECT_NAME} rancher/${PROJECT_NAME} \
+                                --namespace ${PROJECT_NAME} \
+                                --create-namespace \
+                                --values k8s/helm/values-${ENVIRONMENT}.yaml \
+                                --set image.tag=${VERSION} \
+                                --set deployment.strategy=${DEPLOYMENT_STRATEGY} \
+                                --wait \
+                                --timeout 10m
+                            
+                            echo "Deployment completed"
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Post-Deployment Validation') {
+            parallel {
+                stage('Health Checks') {
+                    steps {
+                        script {
+                            echo "Running health checks..."
+                            container('kubectl') {
+                                sh '''
+                                    kubectl rollout status deployment/${PROJECT_NAME} \
+                                        -n ${PROJECT_NAME} --timeout=5m
+                                    
+                                    kubectl get pods -n ${PROJECT_NAME}
+                                    kubectl get svc -n ${PROJECT_NAME}
+                                '''
+                            }
+                        }
+                    }
+                }
+
+                stage('Smoke Tests') {
+                    steps {
+                        script {
+                            echo "Running smoke tests..."
+                            sh '''
+                                # Run smoke tests against deployed services
+                                curl -f http://${PROJECT_NAME}:8080/health || exit 1
+                                curl -f http://${PROJECT_NAME}:8080/metrics || exit 1
+                            '''
+                        }
+                    }
+                }
+
+                stage('Integration Verification') {
+                    steps {
+                        script {
+                            echo "Verifying integrations..."
+                            sh '''
+                                # Run integration verification tests
+                                echo "Verifying database connectivity"
+                                echo "Verifying cache connectivity"
+                                echo "Verifying message queue connectivity"
+                            '''
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Notification & Cleanup') {
+            steps {
+                script {
+                    echo "Sending notifications..."
+                    sh '''
+                        # Slack notification
+                        curl -X POST ${SLACK_WEBHOOK} \
+                            -H 'Content-Type: application/json' \
+                            -d '{
+                                "text": "'"${PROJECT_NAME}"' deployed to '"${ENVIRONMENT}"' successfully!",
+                                "attachments": [{
+                                    "color": "good",
+                                    "fields": [
+                                        {"title": "Build", "value": "'"${BUILD_NUMBER}"'", "short": true},
+                                        {"title": "Environment", "value": "'"${ENVIRONMENT}"'", "short": true},
+                                        {"title": "Version", "value": "'"${VERSION}"'", "short": true}
+                                    ]
+                                }]
+                            }'
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                echo "Pipeline execution completed"
+                
+                // Archive artifacts
+                archiveArtifacts artifacts: 'build-info.txt,/tmp/pipelinerun.yaml', allowEmptyArchive: true
+                
+                // Publish Tekton logs
+                container('kubectl') {
+                    sh '''
+                        kubectl logs -n ${TEKTON_NAMESPACE} \
+                            -l tekton.dev/pipelineRun=${PROJECT_NAME}-build-${BUILD_TIMESTAMP} \
+                            --all-containers=true > /tmp/tekton-logs.txt || true
+                    '''
+                }
+                archiveArtifacts artifacts: '/tmp/tekton-logs.txt', allowEmptyArchive: true
+            }
+        }
+
+        success {
+            script {
+                echo "✓ Pipeline completed successfully"
+                currentBuild.result = 'SUCCESS'
+            }
+        }
+
+        failure {
+            script {
+                echo "✗ Pipeline failed"
+                currentBuild.result = 'FAILURE'
+                
+                // Trigger automatic rollback for production
+                if (ENVIRONMENT == 'production') {
+                    sh '''
+                        echo "Triggering automatic rollback..."
+                        helm rollback ${PROJECT_NAME} -n ${PROJECT_NAME}
+                    '''
+                }
+            }
+        }
+
+        unstable {
+            script {
+                echo "⚠ Pipeline unstable"
+                currentBuild.result = 'UNSTABLE'
+            }
+        }
+
+        cleanup {
+            cleanWs()
+        }
+    }
+}

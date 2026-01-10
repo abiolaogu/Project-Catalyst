@@ -1,40 +1,30 @@
-# USSD Gateway Docker Image
-FROM rust:1.75-bookworm AS builder
+# USSD Gateway Microservice - Dockerfile
+# High-performance USSD session management with multi-operator support
+
+FROM rust:1.76-bookworm AS builder
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y \
-    pkg-config \
-    libssl-dev \
-    && rm -rf /var/lib/apt/lists/*
-
+# Copy workspace files
 COPY Cargo.toml Cargo.lock ./
-COPY shared/ shared/
-COPY crates/ crates/
-COPY microservices/ microservices/
+COPY shared ./shared
+COPY microservices/ussd-gateway ./microservices/ussd-gateway
 
+# Build release binary
 RUN cargo build --release -p ussd-gateway
 
 FROM debian:bookworm-slim
 
-RUN apt-get update && apt-get install -y \
-    ca-certificates \
-    libssl3 \
-    wget \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd -r -s /bin/false brivas
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates wget libssl3 && \
+    rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /app/target/release/ussd-gateway /usr/local/bin/
+COPY --from=builder /app/target/release/ussd-gateway /usr/local/bin/ussd-gateway
 
-USER brivas
-
+ENV HTTP_BIND=0.0.0.0:8080
+ENV GRPC_BIND=0.0.0.0:9090
 ENV RUST_LOG=info
-ENV GRPC_PORT=50051
-ENV HTTP_PORT=8082
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget -q --spider http://localhost:8082/health || exit 1
+EXPOSE 8080 9090
 
-EXPOSE 50051 8082
-
-ENTRYPOINT ["/usr/local/bin/ussd-gateway"]
+CMD ["/usr/local/bin/ussd-gateway"]

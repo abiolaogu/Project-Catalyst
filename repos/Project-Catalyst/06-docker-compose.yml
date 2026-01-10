@@ -1,0 +1,404 @@
+---
+# Complete Orchestration Stack - Docker Compose
+# File: docker-compose.yml
+
+version: '3.8'
+
+services:
+  
+  # ==================== KUBERNETES CLUSTER ====================
+  # Note: Docker Compose cannot run Kubernetes. Use Kind or Minikube instead.
+  # This section shows the components that would run on Kubernetes
+  
+  # ==================== JENKINS ====================
+  jenkins:
+    image: jenkins/jenkins:lts
+    container_name: jenkins
+    ports:
+      - "8080:8080"
+      - "50000:50000"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - JENKINS_OPTS="--httpPort=8080 --maxMetricsTagsSize=256"
+      - CASC_JENKINS_CONFIG=/var/jenkins_home/casc_configs/jenkins.yml
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/login || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    depends_on:
+      - postgres
+      - redis
+
+  # ==================== SONARQUBE (SAST) ====================
+  sonarqube:
+    image: sonarqube:latest
+    container_name: sonarqube
+    ports:
+      - "9000:9000"
+    environment:
+      - SONAR_JDBC_URL=jdbc:postgresql://postgres:5432/sonarqube
+      - SONAR_JDBC_USERNAME=sonar
+      - SONAR_JDBC_PASSWORD=sonar_password
+      - sonar.search.javaAdditionalOpts=-Dbootstrap.system_call_filter=false
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_logs:/opt/sonarqube/logs
+      - sonarqube_extensions:/opt/sonarqube/extensions
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9000/api/system/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ==================== POSTGRESQL ====================
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_password
+      POSTGRES_MULTIPLE_DATABASES: jenkins,sonarqube,artifact_repo
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-databases.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==================== REDIS (CACHE) ====================
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 4gb --maxmemory-policy allkeys-lru
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==================== HARBOR (CONTAINER REGISTRY) ====================
+  harbor-core:
+    image: goharbor/harbor-core:latest
+    container_name: harbor-core
+    ports:
+      - "80:8080"
+      - "443:8443"
+    environment:
+      HARBOR_ADMIN_PASSWORD: Harbor12345
+      DATABASE_TYPE: postgresql
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: harbor_db_user
+      POSTGRES_PASSWORD: harbor_db_password
+      POSTGRES_DB: harbor_db
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REGISTRY_REDIS_DB_INDEX: 1
+      JOBSERVICE_REDIS_DB_INDEX: 2
+      TRIVY_ADAPTER_URL: http://trivy-adapter:8080
+    volumes:
+      - harbor_data:/data
+    networks:
+      - catalyst-network
+    depends_on:
+      - postgres
+      - redis
+      - trivy-adapter
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/api/v2.0/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== TRIVY (CONTAINER SCANNING) ====================
+  trivy-adapter:
+    image: aquasec/trivy:latest
+    container_name: trivy-adapter
+    command: server --listen 0.0.0.0:8080 --skip-update
+    ports:
+      - "8081:8080"
+    volumes:
+      - trivy_cache:/root/.cache/trivy
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/probe/ready || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== NEXUS (ARTIFACT REPOSITORY) ====================
+  nexus:
+    image: sonatype/nexus3:latest
+    container_name: nexus
+    ports:
+      - "8081:8081"
+    environment:
+      NEXUS_CONTEXT: nexus
+    volumes:
+      - nexus_data:/nexus-data
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8081/service/rest/v1/status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== PROMETHEUS (MONITORING) ====================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9090/-/healthy || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== GRAFANA (VISUALIZATION) ====================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: grafana-worldmap-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml
+      - ./grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml
+    networks:
+      - catalyst-network
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== ELASTICSEARCH (LOGGING) ====================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.5.0
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - xpack.security.enabled=false
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== KIBANA (LOG VISUALIZATION) ====================
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.5.0
+    container_name: kibana
+    ports:
+      - "5601:5601"
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    networks:
+      - catalyst-network
+    depends_on:
+      - elasticsearch
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5601/api/status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== OWASP ZAP (DAST) ====================
+  owasp-zap:
+    image: owasp/zap2docker-stable:latest
+    container_name: owasp-zap
+    ports:
+      - "8090:8080"
+    networks:
+      - catalyst-network
+    command: zap.sh -cmd -port 8080 -config api.disablekey=true
+
+  # ==================== AWX (ANSIBLE) ====================
+  awx-web:
+    image: quay.io/ansible/awx:latest
+    container_name: awx-web
+    ports:
+      - "8052:8052"
+    environment:
+      AWX_ADMIN_USER: admin
+      AWX_ADMIN_PASSWORD: awx_password
+      DATABASE_USER: awx
+      DATABASE_PASSWORD: awx_password
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: awx_db
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+    volumes:
+      - awx_data:/var/lib/awx
+    networks:
+      - catalyst-network
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8052/api/v2/ping/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== RANCHER (K8S MANAGEMENT) ====================
+  # Note: Rancher requires Kubernetes. This is a placeholder.
+  # Deploy Rancher separately on your Kubernetes cluster
+  rancher-placeholder:
+    image: alpine:latest
+    container_name: rancher-placeholder
+    command: echo "Deploy Rancher on Kubernetes cluster"
+    networks:
+      - catalyst-network
+
+  # ==================== MINIO (S3 COMPATIBLE STORAGE) ====================
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    volumes:
+      - minio_data:/minio/data
+    command: minio server /minio/data --console-address :9001
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9000/minio/health/live || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==================== MAILHOG (EMAIL TESTING) ====================
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: mailhog
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+    networks:
+      - catalyst-network
+
+  # ==================== VAULT (SECRETS MANAGEMENT) ====================
+  vault:
+    image: vault:latest
+    container_name: vault
+    ports:
+      - "8200:8200"
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: myroot
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    cap_add:
+      - IPC_LOCK
+    volumes:
+      - vault_data:/vault/data
+    command: server -dev
+    networks:
+      - catalyst-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8200/v1/sys/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+volumes:
+  jenkins_home:
+  postgres_data:
+  redis_data:
+  sonarqube_data:
+  sonarqube_logs:
+  sonarqube_extensions:
+  harbor_data:
+  trivy_cache:
+  nexus_data:
+  prometheus_data:
+  grafana_data:
+  elasticsearch_data:
+  awx_data:
+  minio_data:
+  vault_data:
+
+networks:
+  catalyst-network:
+    driver: bridge
+
+# ==================== STARTUP SEQUENCE ====================
+# 1. Start PostgreSQL (dependency for all services)
+# 2. Start Redis (dependency for caching)
+# 3. Start core services (SonarQube, Harbor, Nexus)
+# 4. Start Jenkins (depends on PostgreSQL and Redis)
+# 5. Start monitoring stack (Prometheus, Grafana)
+# 6. Start logging stack (Elasticsearch, Kibana)
+# 7. Start security tools (OWASP ZAP, Trivy)
+# 8. Start Ansible AWX
+# 9. Start storage services (MinIO, Vault)
+#
+# ==================== DEPLOYMENT STEPS ====================
+# docker-compose up -d
+# docker-compose ps
+# 
+# ==================== SERVICE ACCESS ====================
+# Jenkins: http://localhost:8080
+# SonarQube: http://localhost:9000
+# Harbor: http://localhost:80
+# Nexus: http://localhost:8081
+# Prometheus: http://localhost:9090
+# Grafana: http://localhost:3000
+# Kibana: http://localhost:5601
+# AWX: http://localhost:8052
+# MinIO: http://localhost:9001
+# Vault: http://localhost:8200
+# 
+# ==================== CLEANUP ====================
+# docker-compose down -v
