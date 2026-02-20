@@ -1,0 +1,11 @@
+tenant: billyronks
+namespace: project-catalyst
+topics:
+  - name: persistent://billyronks/project-catalyst/command
+    partitions: 6
+  - name: persistent://billyronks/project-catalyst/event
+    partitions: 6
+  - name: persistent://billyronks/project-catalyst/audit
+    partitions: 6
+  - name: persistent://billyronks/global/observability
+    partitions: 6

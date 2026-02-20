@@ -1,0 +1,11 @@
+pulsar:
+  broker_url: pulsar://pulsar-broker.pulsar.svc.cluster.local:6650
+  http_url: http://pulsar-broker.pulsar.svc.cluster.local:8080
+  tenant: billyronks
+  namespace: project-catalyst
+  producers:
+    - topic: persistent://billyronks/project-catalyst/command
+    - topic: persistent://billyronks/project-catalyst/event
+  consumers:
+    - topic: persistent://billyronks/project-catalyst/audit
+      subscription: project-catalyst-svc-sub
