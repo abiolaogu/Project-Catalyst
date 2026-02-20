@@ -1,3 +1,7 @@
 .DS_Store
 unified-brivas-platform/microservices/landing-service/node_modules/
 **/node_modules/
+web/dist/
+*.tsbuildinfo
+.dart_tool/
+**/.dart_tool/
